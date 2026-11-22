@@ -1,0 +1,8 @@
+[functions.create-midtrans-transaction]
+verify_jwt = false
+
+[functions.get-midtrans-payment-status]
+verify_jwt = false
+
+[functions.midtrans-notification]
+verify_jwt = false

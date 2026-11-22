@@ -9,13 +9,14 @@ const DRAFT_KEY = "itabaka_checkout_draft_v1";
 
 let cart = readSession(CART_KEY) || [];
 let settings = {
-  site_name: "Circle Itabaka",
+  site_name: "Itabaka",
   site_title: "Pre-Order CF24",
   qris_image_url: null,
   bca_account_name: "",
   bca_account_number: "",
   dp_percentage: 50,
-  full_payment_enabled: true
+  full_payment_enabled: true,
+  midtrans_enabled: false
 };
 let currentStep = 1;
 let promoState = { code: "", valid: false, discount_amount: 0, member_name: "" };
@@ -67,7 +68,7 @@ function loadSettingsFromSession() {
 async function refreshSettings() {
   const { data, error } = await supabase
     .from("site_settings")
-    .select("site_name,site_title,qris_image_url,bca_account_name,bca_account_number,dp_percentage,full_payment_enabled")
+    .select("site_name,site_title,qris_image_url,bca_account_name,bca_account_number,dp_percentage,full_payment_enabled,midtrans_enabled")
     .eq("id", 1)
     .maybeSingle();
 
@@ -98,7 +99,7 @@ function renderShell() {
   <header class="topbar">
     <a class="brand-link" href="index.html">← Kembali ke Produk</a>
     <div class="checkout-brand">
-      <strong>${escapeHtml(settings.site_name || "Circle Itabaka")}</strong>
+      <strong>${escapeHtml(settings.site_name || "Itabaka")}</strong>
       <span class="muted">Checkout</span>
     </div>
   </header>
@@ -159,13 +160,13 @@ function renderShell() {
           <section class="checkout-step-panel hidden" data-panel="2">
             <div class="panel-title">
               <span class="panel-number">2</span>
-              <div><h2>Pembayaran</h2><p class="muted small">Bayar sesuai nominal, lalu upload bukti pembayaran.</p></div>
+              <div><h2>Pembayaran</h2><p id="paymentPanelDescription" class="muted small">Bayar sesuai nominal, lalu upload bukti pembayaran.</p></div>
             </div>
 
             <input id="paymentPlan" type="hidden" value="FULL">
             <div id="fullPaymentUnavailable" class="notice error hidden">Pilihan Full Payment sedang dinonaktifkan oleh admin. Silakan hubungi admin untuk informasi pembayaran.</div>
 
-            <label>
+            <label id="manualPaymentMethodWrap">
               Metode Pembayaran
               <select id="paymentMethod">
                 <option value="QRIS">QRIS</option>
@@ -184,11 +185,13 @@ function renderShell() {
 
             <div id="paymentInfo" class="payment-box"></div>
 
-            <label>Bukti Pembayaran
-              <input id="paymentProofFile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
-            </label>
-            <p class="muted small">PNG, JPG/JPEG, WEBP, atau PDF. Maksimal 2 MB.</p>
-            <div id="paymentProofPreview" class="file-preview"></div>
+            <div id="manualProofWrap">
+              <label>Bukti Pembayaran
+                <input id="paymentProofFile" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+              </label>
+              <p class="muted small">PNG, JPG/JPEG, WEBP, atau PDF. Maksimal 2 MB.</p>
+              <div id="paymentProofPreview" class="file-preview"></div>
+            </div>
 
             <div class="step-actions between">
               <button class="secondary" id="backToData" type="button">← Kembali ke Data</button>
@@ -340,10 +343,31 @@ function validateCustomerData() {
   return "";
 }
 
+function syncPaymentProviderControls() {
+  const useMidtrans = settings.midtrans_enabled === true;
+  $("manualPaymentMethodWrap")?.classList.toggle("hidden", useMidtrans);
+  $("manualProofWrap")?.classList.toggle("hidden", useMidtrans);
+  const description = $("paymentPanelDescription");
+  if (description) description.textContent = useMidtrans
+    ? "Pilih pembayaran melalui Midtrans setelah invoice dibuat."
+    : "Bayar sesuai nominal, lalu upload bukti pembayaran.";
+}
+
 function renderPaymentInfo() {
   const due = paymentDue();
   const payableTotal = finalTotal();
   const planLabel = "Full Payment";
+
+  if (settings.midtrans_enabled === true) {
+    $("paymentInfo").innerHTML = `
+      <strong>${escapeHtml(planLabel)} melalui Midtrans</strong>
+      <p class="small">Total setelah diskon: <strong>${formatRupiah(payableTotal)}</strong></p>
+      <p class="small">Bayar sekarang: <strong>${formatRupiah(due)}</strong></p>
+      <p class="small">Setelah pesanan dibuat, kamu akan masuk ke invoice Itabaka. Tekan tombol pembayaran untuk memilih QRIS, Virtual Account, atau e-wallet yang tersedia di Midtrans.</p>
+      <p class="small muted">Pembayaran akan dinyatakan lunas setelah dikonfirmasi oleh Midtrans.</p>
+    `;
+    return;
+  }
 
   if ($("paymentMethod").value === "QRIS") {
     $("paymentInfo").innerHTML = `
@@ -494,22 +518,25 @@ async function submitOrder(event) {
     return;
   }
 
+  const useMidtrans = settings.midtrans_enabled === true;
   const proof = $("paymentProofFile").files?.[0];
-  if (!proof) {
-    showNotice("Bukti pembayaran wajib diunggah.", "error");
-    return;
-  }
+  if (!useMidtrans) {
+    if (!proof) {
+      showNotice("Bukti pembayaran wajib diunggah.", "error");
+      return;
+    }
 
-  const allowedProofTypes = ["image/png", "image/jpeg", "image/webp", "application/pdf"];
-  if (!allowedProofTypes.includes(proof.type)) {
-    showNotice("Format bukti pembayaran harus PNG, JPG/JPEG, WEBP, atau PDF.", "error");
-    return;
-  }
-  if (proof.size > 2 * 1024 * 1024) {
-    showNotice("Ukuran bukti pembayaran maksimal 2 MB. Pilih file yang lebih kecil.", "error");
-    $("paymentProofFile").value = "";
-    $("paymentProofPreview").innerHTML = "";
-    return;
+    const allowedProofTypes = ["image/png", "image/jpeg", "image/webp", "application/pdf"];
+    if (!allowedProofTypes.includes(proof.type)) {
+      showNotice("Format bukti pembayaran harus PNG, JPG/JPEG, WEBP, atau PDF.", "error");
+      return;
+    }
+    if (proof.size > 2 * 1024 * 1024) {
+      showNotice("Ukuran bukti pembayaran maksimal 2 MB. Pilih file yang lebih kecil.", "error");
+      $("paymentProofFile").value = "";
+      $("paymentProofPreview").innerHTML = "";
+      return;
+    }
   }
 
   if ($("promoCode").value.trim() && !promoState.valid) {
@@ -521,7 +548,7 @@ async function submitOrder(event) {
   }
 
   $("submitButton").disabled = true;
-  showNotice("Membuat PO dan mengunggah bukti pembayaran...");
+  showNotice(useMidtrans ? "Membuat PO dan menyiapkan pembayaran Midtrans..." : "Membuat PO dan mengunggah bukti pembayaran...");
 
   const deliveryMethod = $("deliveryMethod").value;
   const address = $("customerAddress").value.trim();
@@ -535,7 +562,9 @@ async function submitOrder(event) {
       p_customer_phone: $("customerPhone").value.trim(),
       p_delivery_method: deliveryMethod,
       p_payment_plan: "FULL",
-      p_payment_method: $("paymentMethod").value,
+      // The current public-order RPC only accepts the existing manual method codes.
+      // Midtrans's actual payment method is selected later inside Snap.
+      p_payment_method: useMidtrans ? "QRIS" : $("paymentMethod").value,
       p_promo_code: promoState.valid ? promoState.code : null,
       p_items: cart.map(item => ({
         product_id: item.id,
@@ -552,6 +581,45 @@ async function submitOrder(event) {
     console.error("create_public_order failed:", error);
     $("submitButton").disabled = false;
     showNotice("PO gagal dibuat: " + (error?.message || "Terjadi kesalahan koneksi."), "error");
+    return;
+  }
+
+  if (useMidtrans) {
+    let gatewayData = null;
+    let gatewayWarning = "";
+    try {
+      gatewayData = await (async () => {
+        const { data: result, error } = await supabase.functions.invoke("create-midtrans-transaction", {
+          body: { order_id: data.id, proof_token: data.proof_token }
+        });
+        if (error) throw new Error(error.message || "Gagal menyiapkan pembayaran Midtrans.");
+        if (result?.error) throw new Error(result.error);
+        if (!result?.snap_token && !result?.already_paid) throw new Error("Token pembayaran Midtrans tidak diterima.");
+        return result;
+      })();
+    } catch (error) {
+      console.error("Midtrans transaction creation failed:", error);
+      gatewayWarning = `Pesanan berhasil dibuat, tetapi pembayaran Midtrans belum siap: ${error?.message || "Terjadi kendala."} Kamu dapat mencoba lagi dari invoice.`;
+    }
+
+    const invoiceOrder = {
+      ...data,
+      payment_provider: "MIDTRANS",
+      payment_gateway_status: gatewayData?.already_paid ? "SETTLEMENT" : "PENDING",
+      customer_payment_status: gatewayData?.already_paid ? "LUNAS" : "DP",
+      payment_status: gatewayData?.already_paid ? "LUNAS" : "DP",
+      paid_amount: gatewayData?.already_paid ? Number(data.total_amount || data.payment_amount_due || 0) : 0,
+      midtrans_snap_token: gatewayData?.snap_token || null,
+      midtrans_redirect_url: gatewayData?.redirect_url || null,
+      proof_token: data.proof_token
+    };
+
+    writeSession("itabaka_last_order_v1", { order: invoiceOrder, items: cart });
+    sessionStorage.removeItem(CART_KEY);
+    sessionStorage.removeItem(DRAFT_KEY);
+    if (gatewayWarning) sessionStorage.setItem("itabaka_invoice_warning_v1", gatewayWarning);
+    else sessionStorage.removeItem("itabaka_invoice_warning_v1");
+    window.location.href = "invoice.html";
     return;
   }
 
@@ -679,6 +747,7 @@ loadSettingsFromSession();
 renderShell();
 bindEvents();
 await refreshSettings();
+syncPaymentProviderControls();
 const fullPaymentUnavailable = settings.full_payment_enabled === false;
 $("fullPaymentUnavailable")?.classList.toggle("hidden", !fullPaymentUnavailable);
 $("submitButton").disabled = fullPaymentUnavailable;

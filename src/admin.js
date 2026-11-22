@@ -222,6 +222,8 @@ async function loadOrders() {
     delivery_method,payment_status,payment_plan,payment_method,customer_payment_status,
     payment_amount_due,total_amount,subtotal_amount,discount_amount,promo_code,paid_amount,remaining_amount,
     payment_proof_path,payment_proof_uploaded_at,settlement_proof_path,settlement_proof_uploaded_at,payment_verified_at,
+    payment_provider,payment_gateway_status,payment_gateway_payment_type,payment_gateway_bank,payment_gateway_order_id,
+    payment_gateway_transaction_id,payment_gateway_transaction_time,payment_gateway_settlement_time,
     order_items(
       id,product_id,product_name,product_category,apparel_type,size,unit_price,quantity,subtotal
     ),
@@ -237,7 +239,7 @@ async function loadSettings() {
   const { data, error } = await supabase.from("site_settings").select(`
     id,site_name,site_title,site_description,
     logo_url,banner_url,qris_image_url,
-    bca_account_name,bca_account_number,dp_percentage,full_payment_enabled,
+    bca_account_name,bca_account_number,dp_percentage,full_payment_enabled,midtrans_enabled,
     primary_color,accent_color
   `).eq("id",1).maybeSingle();
   if (error) throw error;
@@ -274,6 +276,24 @@ function orderHasCategory(order, cats) {
 
 // Angka yang ditampilkan mengikuti rencana customer sampai admin mencatat
 // pembayaran yang benar-benar sudah dicek saat serah-terima.
+function paymentMethodLabel(order) {
+  if (order?.payment_provider !== "MIDTRANS") {
+    return order?.payment_method === "QRIS" ? "QRIS" : "Transfer BCA";
+  }
+  const type = String(order.payment_gateway_payment_type || "").toLowerCase();
+  const bank = String(order.payment_gateway_bank || "").toUpperCase();
+  if (type === "qris") return "QRIS (Midtrans)";
+  if (type === "bank_transfer") return bank ? `Virtual Account ${bank}` : "Virtual Account";
+  if (type === "gopay") return "GoPay";
+  if (type === "shopeepay") return "ShopeePay";
+  if (type === "akulaku") return "Akulaku";
+  if (type === "credit_card") return "Kartu Kredit";
+  if (type === "cstore") return "Gerai Retail";
+  if (type === "dana") return "DANA";
+  if (type === "ovo") return "OVO";
+  return "Midtrans";
+}
+
 function getOrderPaymentSummary(order) {
   const lineTotal = (order.order_items || []).reduce((sum, item) => {
     const qty = Number(item.quantity || 0);
@@ -285,6 +305,23 @@ function getOrderPaymentSummary(order) {
   const storedTotal = Number(order.total_amount || 0);
   const total = storedTotal > 0 ? storedTotal : lineTotal;
   const isFullPlan = order.payment_plan === "FULL";
+
+  if (order.payment_provider === "MIDTRANS") {
+    const gatewayStatus = String(order.payment_gateway_status || "PENDING").toUpperCase();
+    const isPaid = order.payment_status === "LUNAS"
+      || order.customer_payment_status === "LUNAS"
+      || gatewayStatus === "SETTLEMENT"
+      || gatewayStatus === "CAPTURE";
+    const statusLabel = isPaid
+      ? "LUNAS"
+      : ["EXPIRE", "EXPIRED"].includes(gatewayStatus) ? "KEDALUWARSA"
+      : ["CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(gatewayStatus) ? "GAGAL"
+      : "MENUNGGU PEMBAYARAN";
+    return {
+      total, due: total, paid: isPaid ? total : 0, remaining: isPaid ? 0 : total,
+      verified: isPaid, statusLabel, isFullPlan, isPaidStatus: isPaid, gatewayStatus
+    };
+  }
   const percentage = Number(settings.dp_percentage || 50);
   const calculatedDue = isFullPlan
     ? total
@@ -966,12 +1003,12 @@ function renderOrdersTable(mode) {
               <td><strong>${escapeHtml(o.customer_name)}</strong><small>${escapeHtml(o.customer_email || "-")}</small><small>${escapeHtml(o.customer_phone || o.customer_contact || "-")}</small></td>
               <td>${itemHtml}</td>
               <td><strong>${o.delivery_method === "SHIP_TO_ADDRESS" ? "Dikirim" : "Booth CF24"}</strong><small>${o.delivery_method === "SHIP_TO_ADDRESS" ? escapeHtml(o.customer_address || "-") : "Ambil langsung"}</small></td>
-              <td><strong>${formatRupiah(payment.total)}</strong><small>${o.payment_plan === "FULL" ? "Full Payment" : "DP"} · ${o.payment_method === "QRIS" ? "QRIS" : "Transfer BCA"}</small><small>Terbayar ${formatRupiah(payment.paid)}</small></td>
+              <td><strong>${formatRupiah(payment.total)}</strong><small>${o.payment_plan === "FULL" ? "Full Payment" : "DP"} · ${escapeHtml(paymentMethodLabel(o))}</small><small>Terbayar ${formatRupiah(payment.paid)}</small></td>
               <td><span class="status-pill ${payment.isPaidStatus ? "paid" : "pending"}">${escapeHtml(payment.statusLabel)}</span><small>Sisa aktual ${formatRupiah(payment.remaining)}</small></td>
               <td><div class="row-actions">
                 <button class="btn tiny ghost" data-detail="${o.id}" type="button">Detail</button>
                 <button class="btn tiny ghost" data-invoice="${o.id}" type="button">Invoice</button>
-                ${hasInitialProof ? (initialPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialPayment.id}" type="button">Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Bukti Pembayaran</button>`) : `<span class="no-proof">Bukti pembayaran belum ada</span>`}
+                ${o.payment_provider === "MIDTRANS" ? `<span class="muted small">Otomatis via Midtrans</span>` : hasInitialProof ? (initialPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialPayment.id}" type="button">Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Bukti Pembayaran</button>`) : `<span class="no-proof">Bukti pembayaran belum ada</span>`}
 
               </div></td>
             </tr>
@@ -1022,7 +1059,7 @@ function renderOrderDetail(o, mode) {
     <div class="detail-grid">
       <div><span>Customer</span><strong>${escapeHtml(o.customer_name)}</strong><small>${escapeHtml(o.customer_email || "-")}</small><small>${escapeHtml(o.customer_phone || o.customer_contact || "-")}</small></div>
       <div><span>Pengiriman</span><strong>${delivery}</strong></div>
-      <div><span>Pembayaran</span><strong>${o.payment_plan==="FULL"?"Full Payment":"DP"} · ${o.payment_method==="QRIS"?"QRIS":"Transfer BCA"}</strong><small>Status <span class="status-pill ${payment.isPaidStatus ? "paid" : "pending"}">${escapeHtml(payment.statusLabel)}</span></small><small>${payment.verified ? "Dibayar" : "Sesuai rencana"} ${formatRupiah(payment.paid)}</small><small>${payment.verified ? "Sisa" : "Sisa sesuai rencana"} ${formatRupiah(payment.remaining)}</small><small>${payment.verified ? (o.payment_verified_at ? "Dicek " + formatDate(o.payment_verified_at) : "Pembayaran tercatat") : "Akan dicek saat serah-terima"}</small></div>
+      <div><span>Pembayaran</span><strong>${o.payment_plan==="FULL"?"Full Payment":"DP"} · ${escapeHtml(paymentMethodLabel(o))}</strong><small>Status <span class="status-pill ${payment.isPaidStatus ? "paid" : "pending"}">${escapeHtml(payment.statusLabel)}</span></small><small>${payment.verified ? "Dibayar" : (o.payment_provider === "MIDTRANS" ? "Menunggu" : "Sesuai rencana")} ${formatRupiah(payment.paid)}</small><small>${payment.verified ? "Sisa" : "Sisa pembayaran"} ${formatRupiah(payment.remaining)}</small><small>${o.payment_provider === "MIDTRANS" ? (o.payment_gateway_settlement_time ? "Lunas " + formatDate(o.payment_gateway_settlement_time) : o.payment_gateway_transaction_time ? "Transaksi " + formatDate(o.payment_gateway_transaction_time) : "Status otomatis dari notifikasi Midtrans") : payment.verified ? (o.payment_verified_at ? "Dicek " + formatDate(o.payment_verified_at) : "Pembayaran tercatat") : "Akan dicek saat serah-terima"}</small></div>
     </div>
     <div class="detail-products"><span>Produk</span>
       ${items.map(i=>{
@@ -1035,11 +1072,11 @@ function renderOrderDetail(o, mode) {
       <div class="detail-product-row"><span>Subtotal</span><strong>${formatRupiah(o.subtotal_amount ?? payment.total)}</strong></div>
       ${Number(o.discount_amount || 0) > 0 ? `<div class="detail-product-row"><span>Promo ${escapeHtml(o.promo_code || "Member")}</span><strong>-${formatRupiah(o.discount_amount)}</strong></div>` : ""}
       <div class="detail-product-row"><strong>Total setelah diskon</strong><strong>${formatRupiah(payment.total)}</strong></div>
-      <div class="detail-product-row"><span>Status invoice customer</span><strong>${escapeHtml(o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP"))}</strong></div>
+      <div class="detail-product-row"><span>Status invoice customer</span><strong>${escapeHtml(o.payment_provider === "MIDTRANS" ? payment.statusLabel : (o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP")))}</strong></div>
     </div>
-    <div class="detail-products internal-payment-review"><span>Bukti Pembayaran · Pengecekan Internal</span>
-      ${(o.payment_proof_path || initialProofPayment?.proof_path) ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>Bukti Full Payment</strong><small style="display:block;color:#777;margin:4px 0 8px">${o.payment_proof_uploaded_at ? "Upload " + formatDate(o.payment_proof_uploaded_at) : "Bukti pembayaran tersimpan"}</small>${initialProofPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialProofPayment.id}" type="button">Lihat Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Lihat Bukti Pembayaran</button>`}</div>` : `<p class="muted small">Belum ada bukti pembayaran yang tercatat.</p>`}
-      ${(o.order_payments || []).filter(p => p.payment_type === "INITIAL").map(p => {
+    <div class="detail-products internal-payment-review"><span>${o.payment_provider === "MIDTRANS" ? "Verifikasi Pembayaran Midtrans" : "Bukti Pembayaran · Pengecekan Internal"}</span>
+      ${o.payment_provider === "MIDTRANS" ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>${escapeHtml(payment.statusLabel)}</strong><small style="display:block;color:#777;margin:4px 0">Metode: ${escapeHtml(paymentMethodLabel(o))}</small><small style="display:block;color:#777;margin:4px 0">ID Transaksi: ${escapeHtml(o.payment_gateway_transaction_id || "Belum tersedia")}</small><small style="display:block;color:#777;margin:4px 0">Waktu transaksi: ${o.payment_gateway_transaction_time ? escapeHtml(formatDate(o.payment_gateway_transaction_time)) : "Belum tersedia"}</small><small style="display:block;color:#777;margin:4px 0">Waktu pelunasan: ${o.payment_gateway_settlement_time ? escapeHtml(formatDate(o.payment_gateway_settlement_time)) : "Belum tersedia"}</small><p class="muted small">Status pembayaran diverifikasi otomatis melalui notifikasi Midtrans. Bukti transfer manual tidak diperlukan.</p></div>` : `${(o.payment_proof_path || initialProofPayment?.proof_path) ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>Bukti Full Payment</strong><small style="display:block;color:#777;margin:4px 0 8px">${o.payment_proof_uploaded_at ? "Upload " + formatDate(o.payment_proof_uploaded_at) : "Bukti pembayaran tersimpan"}</small>${initialProofPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialProofPayment.id}" type="button">Lihat Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Lihat Bukti Pembayaran</button>`}</div>` : `<p class="muted small">Belum ada bukti pembayaran yang tercatat.</p>`}`}
+      ${o.payment_provider === "MIDTRANS" ? "" : (o.order_payments || []).filter(p => p.payment_type === "INITIAL").map(p => {
         const reviewLabel = p.internal_status === "MATCHED" ? "Sesuai" : p.internal_status === "CONTACT" ? "Perlu hubungi customer" : "Belum dicek";
         return `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><small>Nominal dilaporkan ${formatRupiah(p.reported_amount)} · ${reviewLabel}</small><label style="font-size:12px">Nominal yang terlihat di rekening<input data-reported-amount="${p.id}" type="number" min="1" step="1" value="${formatThousands(p.reported_amount || p.expected_amount)}"></label><label style="font-size:12px">Hasil pengecekan<select data-internal-status="${p.id}"><option value="PENDING" ${p.internal_status === "PENDING" ? "selected" : ""}>Belum dicek</option><option value="MATCHED" ${p.internal_status === "MATCHED" ? "selected" : ""}>Sesuai</option><option value="CONTACT" ${p.internal_status === "CONTACT" ? "selected" : ""}>Perlu hubungi customer</option></select></label><input data-internal-note="${p.id}" type="text" maxlength="500" placeholder="Catatan internal" value="${escapeHtml(p.internal_note || "")}"><button class="btn tiny primary" data-order-id="${o.id}" data-save-payment-check="${p.id}" type="button">Simpan Pengecekan</button></div>`;
       }).join("")}
@@ -1050,6 +1087,10 @@ function renderOrderDetail(o, mode) {
 function openPaymentEditor(id) {
   const o = orders.find(x => x.id === id);
   if (!o) return;
+  if (o.payment_provider === "MIDTRANS") {
+    msg("Pembayaran Midtrans diverifikasi otomatis. Status tidak perlu diubah manual.", "error");
+    return;
+  }
 
   const summary = getOrderPaymentSummary(o);
   const total = summary.total;
@@ -1161,14 +1202,18 @@ function viewOrderInvoice(id) {
   // Customer invoice reflects the customer's reported plan/payment status.
   // Internal verification remains separate and is visible in the admin payment history.
   const customerReportedLunas = (o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP")) === "LUNAS";
-  const paid = customerReportedLunas ? total : due;
+  const gatewayPaid = o.payment_provider === "MIDTRANS" && (o.payment_status === "LUNAS" || ["SETTLEMENT", "CAPTURE"].includes(String(o.payment_gateway_status || "").toUpperCase()));
+  const paid = o.payment_provider === "MIDTRANS" ? (gatewayPaid ? total : 0) : customerReportedLunas ? total : due;
   const remaining = Math.max(total - paid, 0);
   const logo = settings.logo_url
-    ? `<img class="brand-logo" src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.site_name || "Circle Itabaka")}">`
+    ? `<img class="brand-logo" src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.site_name || "Itabaka")}">`
     : `<div class="brand-logo fallback">IT</div>`;
   const paymentPlan = o.payment_plan === "FULL" ? "Full Payment" : `DP (${Number(settings.dp_percentage || 50)}%)`;
-  const paymentMethod = o.payment_method === "QRIS" ? "QRIS" : "Transfer Bank blu by BCA Digital";
-  const statusLabel = o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP");
+  const paymentMethod = paymentMethodLabel(o);
+  const gatewayStatus = String(o.payment_gateway_status || "PENDING").toUpperCase();
+  const statusLabel = o.payment_provider === "MIDTRANS"
+    ? (gatewayPaid ? "LUNAS" : ["EXPIRE", "EXPIRED"].includes(gatewayStatus) ? "KEDALUWARSA" : ["CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(gatewayStatus) ? "GAGAL" : "MENUNGGU PEMBAYARAN")
+    : o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP");
   const statusClass = statusLabel === "LUNAS" ? "paid" : "dp";
   const itemRows = items.map(item => {
     const category = productCategoryLabel(item.product_category, getOrderItemApparelType(item));
@@ -1190,13 +1235,13 @@ function viewOrderInvoice(id) {
 </style></head><body>
 <div class="toolbar"><button class="secondary" onclick="window.close()">Tutup</button><button onclick="window.print()">Cetak / Simpan PDF</button></div>
 <article class="invoice"><div class="accent"></div><div class="inner">
-<div class="head"><div class="brand">${logo}<div><h2>${escapeHtml(settings.site_name || "Circle Itabaka")}</h2><p>${escapeHtml(settings.site_title || "Pre-Order CF24")}</p></div></div><div class="meta"><div class="kicker">INVOICE PRE-ORDER</div><h1>${escapeHtml(o.invoice_no || "-")}</h1><div class="meta-line"><span>Tanggal</span><strong>${escapeHtml(formatDate(o.created_at))}</strong></div><span class="status ${statusClass}">${statusLabel}</span></div></div>
+<div class="head"><div class="brand">${logo}<div><h2>${escapeHtml(settings.site_name || "Itabaka")}</h2><p>${escapeHtml(settings.site_title || "Pre-Order CF24")}</p></div></div><div class="meta"><div class="kicker">INVOICE PRE-ORDER</div><h1>${escapeHtml(o.invoice_no || "-")}</h1><div class="meta-line"><span>Tanggal</span><strong>${escapeHtml(formatDate(o.created_at))}</strong></div><span class="status ${statusClass}">${statusLabel}</span></div></div>
 <div class="rule"></div>
 <div class="info"><div class="info-card"><span class="label">Pemesan</span><strong>${escapeHtml(o.customer_name || "-")}</strong><p>${escapeHtml(o.customer_email || "-")}<br>${escapeHtml(o.customer_phone || o.customer_contact || "-")}</p></div><div class="info-card"><span class="label">Pengambilan / Pengiriman</span><strong>${o.delivery_method === "SHIP_TO_ADDRESS" ? "Dikirim ke alamat" : "Ambil di Booth CF24"}</strong><p>${o.delivery_method === "SHIP_TO_ADDRESS" ? escapeHtml(o.customer_address || "Alamat belum tersedia") : "Pesanan diambil di booth CF24."}</p></div></div>
 <div class="table-wrap"><table class="items"><thead><tr><th>Produk</th><th>Qty</th><th>Harga</th><th class="right">Subtotal</th></tr></thead><tbody>${itemRows || '<tr><td colspan="4">Tidak ada detail item</td></tr>'}</tbody></table></div>
-<div class="bottom"><div><div class="payment"><h3>Informasi Pembayaran</h3><div class="payrow"><span>Rencana</span><strong>${paymentPlan}</strong><span>Metode</span><strong>${paymentMethod}</strong><span>Status</span><strong>${statusLabel}</strong></div></div><div class="note">Nominal invoice mengikuti rencana pembayaran yang dipilih customer. Bukti dan nominal aktual diperiksa admin saat pengambilan/pengiriman.</div></div>
+<div class="bottom"><div><div class="payment"><h3>Informasi Pembayaran</h3><div class="payrow"><span>Rencana</span><strong>${paymentPlan}</strong><span>Metode</span><strong>${paymentMethod}</strong><span>Status</span><strong>${statusLabel}</strong></div></div><div class="note">${o.payment_provider === "MIDTRANS" ? "Status pembayaran diperbarui otomatis setelah notifikasi Midtrans terverifikasi." : "Nominal invoice mengikuti rencana pembayaran yang dipilih customer. Bukti dan nominal aktual diperiksa admin saat pengambilan/pengiriman."}</div></div>
 <div class="summary"><div class="sumrow"><span>Subtotal</span><strong>${formatRupiah(subtotal)}</strong></div>${promoCode && discount > 0 ? `<div class="sumrow"><span>Kode Promo</span><strong>${escapeHtml(promoCode)}</strong></div><div class="sumrow"><span>Diskon Member</span><strong>-${formatRupiah(discount)}</strong></div>` : ""}<div class="sumrow"><span>Total Pesanan</span><strong>${formatRupiah(total)}</strong></div><div class="sumrow"><span>Bayar Sekarang</span><strong>${formatRupiah(due)}</strong></div><div class="sumrow"><span>Dibayar / sesuai rencana</span><strong>${formatRupiah(paid)}</strong></div><div class="sumrow grand"><span>Sisa Pembayaran</span><strong>${formatRupiah(remaining)}</strong></div></div></div>
-<div class="foot"><span><strong>${escapeHtml(settings.site_name || "Circle Itabaka")}</strong> · ${escapeHtml(settings.site_title || "Pre-Order CF24")}</span><span>Terima kasih sudah melakukan pre-order.</span></div>
+<div class="foot"><span><strong>${escapeHtml(settings.site_name || "Itabaka")}</strong> · ${escapeHtml(settings.site_title || "Pre-Order CF24")}</span><span>Terima kasih sudah melakukan pre-order.</span></div>
 </div></article></body></html>`);
   invoiceWindow.document.close();
 }
@@ -1304,6 +1349,8 @@ function renderSettingsPage() {
         <div class="panel-head"><div><h2>Pembayaran</h2><p class="muted">Atur ketersediaan Full Payment dan rekening transfer.</p></div></div>
         <div class="stack">
           <label class="toggle-row"><input id="sFullPaymentEnabled" type="checkbox"> Aktifkan Full Payment untuk customer</label>
+          <label class="toggle-row"><input id="sMidtransEnabled" type="checkbox"> Aktifkan pembayaran Midtrans (Snap)</label>
+          <p class="muted small">Aktifkan setelah Client Key frontend, Server Key, Signature Secret Key, dan Edge Functions sudah dipasang. Metode yang tampil di Snap mengikuti metode yang diaktifkan pada akun Midtrans.</p>
           <label>Nama Pemilik Rekening BCA<input id="sBcaName"></label>
           <label>Nomor Rekening BCA<input id="sBcaNumber"></label>
         </div>
@@ -1334,6 +1381,7 @@ function renderSettingsPage() {
   $("#sSiteTitle").value = settings.site_title || "";
   $("#sSiteDescription").value = settings.site_description || "";
   $("#sFullPaymentEnabled").checked = settings.full_payment_enabled !== false;
+  $("#sMidtransEnabled").checked = settings.midtrans_enabled === true;
   $("#sBcaName").value = settings.bca_account_name || "";
   $("#sBcaNumber").value = settings.bca_account_number || "";
   $("#sPrimary").value = settings.primary_color || "#111111";
@@ -1371,6 +1419,7 @@ async function saveSettings(e) {
       site_title:$("#sSiteTitle").value.trim(),
       site_description:$("#sSiteDescription").value.trim(),
       full_payment_enabled:$("#sFullPaymentEnabled").checked,
+      midtrans_enabled:$("#sMidtransEnabled").checked,
       bca_account_name:$("#sBcaName").value.trim(),
       bca_account_number:$("#sBcaNumber").value.trim(),
       primary_color:$("#sPrimary").value,
@@ -1481,11 +1530,11 @@ function orderRows(list) {
         o.delivery_method === "SHIP_TO_ADDRESS" ? "Dikirim" : "Booth CF24",
         o.customer_address || "",
         o.payment_plan === "FULL" ? "Full Payment" : "DP",
-        o.payment_method === "QRIS" ? "QRIS" : "Transfer BCA",
+        paymentMethodLabel(o),
         Number(o.subtotal_amount ?? getOrderPaymentSummary(o).total), o.promo_code || "", Number(o.discount_amount || 0),
         getOrderPaymentSummary(o).total, getOrderPaymentSummary(o).due, getOrderPaymentSummary(o).paid,
         getOrderPaymentSummary(o).remaining, getOrderPaymentSummary(o).statusLabel,
-        o.payment_proof_path ? "Ada" : "Belum",
+        o.payment_provider === "MIDTRANS" ? "Tidak diperlukan (Midtrans)" : o.payment_proof_path ? "Ada" : "Belum",
         i.product_name, productCategoryLabel(i.product_category, getOrderItemApparelType(i)), i.size || "", Number(i.quantity || 0)
       ]);
     }
@@ -1510,7 +1559,7 @@ function exportAllOrders() {
   for(const o of orders){
     const cats=[...new Set((o.order_items||[]).map(i=>productCategoryLabel(i.product_category, getOrderItemApparelType(i))))].join(", ");
     const payment = getOrderPaymentSummary(o);
-    orderOverview.push([o.invoice_no,formatDate(o.created_at),o.customer_name,o.customer_email||"",o.customer_phone||o.customer_contact||"",o.delivery_method==="SHIP_TO_ADDRESS"?"Dikirim":"Booth CF24",o.payment_plan==="FULL"?"Full Payment":"DP",o.payment_method==="QRIS"?"QRIS":"Transfer BCA",Number(o.subtotal_amount ?? payment.total),o.promo_code||"",Number(o.discount_amount||0),payment.total,payment.paid,payment.remaining,payment.statusLabel,cats]);
+    orderOverview.push([o.invoice_no,formatDate(o.created_at),o.customer_name,o.customer_email||"",o.customer_phone||o.customer_contact||"",o.delivery_method==="SHIP_TO_ADDRESS"?"Dikirim":"Booth CF24",o.payment_plan==="FULL"?"Full Payment":"DP",paymentMethodLabel(o),Number(o.subtotal_amount ?? payment.total),o.promo_code||"",Number(o.discount_amount||0),payment.total,payment.paid,payment.remaining,payment.statusLabel,cats]);
   }
   const sheets=[
     {name:"Semua Order",rows:orderOverview},

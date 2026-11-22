@@ -9,7 +9,7 @@ const SETTINGS_KEY = "itabaka_settings_v1";
 let products = [];
 let cart = readCart();
 let settings = {
-  site_name: "Circle Itabaka",
+  site_name: "Itabaka",
   site_title: "Pre-Order CF24",
   site_description: "Pesan merchandise Itabaka untuk CF24.",
   logo_url: null,
@@ -18,7 +18,8 @@ let settings = {
   bca_account_name: "",
   bca_account_number: "",
   dp_percentage: 50,
-  full_payment_enabled: true
+  full_payment_enabled: true,
+  midtrans_enabled: false
 };
 let floatingNoticeTimer = null;
 
@@ -69,8 +70,8 @@ function applySettings() {
 
   if (siteName) {
     siteName.innerHTML = settings.logo_url
-      ? `<img src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.site_name || "Circle Itabaka")}" style="height:38px;max-width:180px;object-fit:contain">`
-      : escapeHtml(settings.site_name || "Circle Itabaka");
+      ? `<img src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.site_name || "Itabaka")}" style="height:38px;max-width:180px;object-fit:contain">`
+      : escapeHtml(settings.site_name || "Itabaka");
   }
   if (siteTitle) siteTitle.textContent = settings.site_title || "Pre-Order";
   if (heroTitle) heroTitle.textContent = settings.site_title || "Pre-Order CF24";
@@ -87,7 +88,7 @@ function applySettings() {
 async function loadSettings() {
   const { data, error } = await supabase
     .from("site_settings")
-    .select("site_name,site_title,site_description,logo_url,banner_url,qris_image_url,bca_account_name,bca_account_number,dp_percentage,full_payment_enabled")
+    .select("site_name,site_title,site_description,logo_url,banner_url,qris_image_url,bca_account_name,bca_account_number,dp_percentage,full_payment_enabled,midtrans_enabled")
     .eq("id", 1)
     .maybeSingle();
 
@@ -303,7 +304,7 @@ function goToCheckout() {
 app.innerHTML = `
 <header class="topbar">
   <div class="brand-wrap">
-    <div class="brand" id="siteName">CIRCLE ITABAKA</div>
+    <div class="brand" id="siteName">ITABAKA</div>
     <div class="muted" id="siteTitle">Pre-Order CF24</div>
   </div>
   <div class="catalog-header-actions"><button class="secondary cart-trigger" id="cartButton" type="button">Keranjang <span id="cartCount">0</span></button></div>

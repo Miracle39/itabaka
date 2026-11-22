@@ -1,5 +1,5 @@
 insert into public.site_settings(id,site_name,site_title,site_description,primary_color,accent_color)
-values(1,'Circle Itabaka','Pre-Order CF24','Pesan merchandise Itabaka untuk CF24.','#111111','#ffffff')
+values(1,'Itabaka','Pre-Order CF24','Pesan merchandise Itabaka untuk CF24.','#111111','#ffffff')
 on conflict(id) do update set site_name=excluded.site_name,site_title=excluded.site_title,site_description=excluded.site_description,primary_color=excluded.primary_color,accent_color=excluded.accent_color;
 
 insert into public.products(code,name,description,price,stock,active,sort_order)

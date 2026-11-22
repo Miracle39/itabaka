@@ -39,7 +39,7 @@ function renderShell() {
       </section>
       <section id="orderResult" class="order-result" hidden></section>
     </main>
-    <footer class="footer">Circle Itabaka · Cek Pesanan</footer>
+    <footer class="footer">Itabaka · Cek Pesanan</footer>
     <style>
       .order-lookup-page{max-width:900px;padding-top:42px;padding-bottom:60px}
       .order-lookup-intro{margin-bottom:24px}.order-lookup-intro h1{font-size:clamp(30px,5vw,44px);margin:6px 0 10px}

@@ -10,7 +10,7 @@ create table if not exists public.profiles (
 
 create table if not exists public.site_settings (
   id integer primary key default 1 check (id = 1),
-  site_name text not null default 'Circle Itabaka',
+  site_name text not null default 'Itabaka',
   site_title text not null default 'Pre-Order CF24',
   site_description text,
   logo_url text,

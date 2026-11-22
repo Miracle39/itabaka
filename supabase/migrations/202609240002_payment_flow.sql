@@ -1,4 +1,4 @@
--- Circle Itabaka payment flow compatibility migration.
+-- Itabaka payment flow compatibility migration.
 -- Keeps the existing 202609230001_initial_schema.sql intact and extends it.
 
 create extension if not exists pgcrypto;
@@ -6,7 +6,7 @@ create extension if not exists pgcrypto;
 -- Site configuration used by the customer page.
 create table if not exists public.site_settings (
   id integer primary key check (id = 1),
-  site_name text not null default 'Circle Itabaka',
+  site_name text not null default 'Itabaka',
   site_title text not null default 'Pre-Order CF24',
   site_description text not null default 'Pesan merchandise Itabaka untuk CF24.',
   logo_url text,
@@ -23,7 +23,7 @@ insert into public.site_settings (
   bca_account_name, bca_account_number
 )
 values (
-  1, 'Circle Itabaka', 'Pre-Order CF24', 'Pesan merchandise Itabaka untuk CF24.', 50,
+  1, 'Itabaka', 'Pre-Order CF24', 'Pesan merchandise Itabaka untuk CF24.', 50,
   'Nama Pemilik Rekening', '0000000000'
 )
 on conflict (id) do nothing;

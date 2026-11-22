@@ -1,13 +1,16 @@
 import "./styles.css";
 import { supabase } from "./lib/supabase.js";
 import { escapeHtml, formatDate, formatRupiah } from "./lib/format.js";
+import { loadMidtransSnap, launchMidtransSnap, requestMidtransTransaction } from "./lib/midtrans.js";
 
 const app = document.querySelector("#app");
 const payload = readSession("itabaka_last_order_v1");
 const warning = sessionStorage.getItem("itabaka_invoice_warning_v1");
+let activePayload = payload;
+let activeSettings = null;
 
 const DEFAULT_SETTINGS = {
-  site_name: "Circle Itabaka",
+  site_name: "Itabaka",
   site_title: "Pre-Order CF24",
   logo_url: "",
   primary_color: "#111111",
@@ -58,13 +61,31 @@ function paymentPlanText(order, settings) {
 }
 
 function paymentMethodText(order) {
-  return order.payment_method === "QRIS"
-    ? "QRIS"
-    : "Transfer Bank blu by BCA Digital";
+  if (order.payment_provider !== "MIDTRANS") {
+    return order.payment_method === "QRIS" ? "QRIS" : "Transfer Bank blu by BCA Digital";
+  }
+  const type = String(order.payment_gateway_payment_type || "").toLowerCase();
+  const bank = String(order.payment_gateway_bank || "").toUpperCase();
+  if (type === "qris") return "QRIS (Midtrans)";
+  if (type === "bank_transfer") return bank ? `Virtual Account ${bank}` : "Virtual Account";
+  if (type === "gopay") return "GoPay";
+  if (type === "shopeepay") return "ShopeePay";
+  if (type === "dana") return "DANA";
+  if (type === "ovo") return "OVO";
+  if (type === "credit_card") return "Kartu Kredit";
+  if (type === "cstore") return "Gerai Retail";
+  return "Midtrans";
 }
 
 function paymentStatusText(order) {
-  // Status invoice mengikuti laporan customer, terpisah dari verifikasi internal.
+  if (order.payment_provider === "MIDTRANS") {
+    const status = String(order.payment_gateway_status || "PENDING").toUpperCase();
+    if (order.payment_status === "LUNAS" || order.customer_payment_status === "LUNAS" || ["SETTLEMENT", "CAPTURE"].includes(status)) return "LUNAS";
+    if (["EXPIRE", "EXPIRED"].includes(status)) return "KEDALUWARSA";
+    if (["CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(status)) return "PEMBAYARAN GAGAL";
+    return "MENUNGGU PEMBAYARAN";
+  }
+  // Status invoice manual mengikuti laporan customer, terpisah dari verifikasi internal.
   return order.customer_payment_status || (order.payment_plan === "FULL" ? "LUNAS" : "DP");
 }
 
@@ -97,8 +118,96 @@ if (!payload?.order) {
       </div>
     </main>`;
 } else {
-  const settings = await loadSiteSettings();
-  renderInvoice(payload, settings);
+  activeSettings = await loadSiteSettings();
+  renderInvoice(activePayload, activeSettings);
+  if (activePayload.order.payment_provider === "MIDTRANS") {
+    loadMidtransSnap().catch(error => console.warn("Snap script preload failed:", error));
+    await refreshMidtransStatus();
+  }
+}
+
+async function refreshMidtransStatus() {
+  const order = activePayload?.order;
+  if (order?.payment_provider !== "MIDTRANS" || !order.id || !order.proof_token) return false;
+  try {
+    const { data, error } = await supabase.functions.invoke("get-midtrans-payment-status", {
+      body: { order_id: order.id, proof_token: order.proof_token }
+    });
+    if (error || !data?.order) return false;
+    activePayload = {
+      ...activePayload,
+      order: {
+        ...activePayload.order,
+        ...data.order,
+        ...(data.transaction ? {
+          payment_gateway_status: data.order.payment_gateway_status,
+          payment_gateway_payment_type: data.transaction.payment_type || data.order.payment_gateway_payment_type,
+          payment_gateway_bank: data.transaction.bank || data.order.payment_gateway_bank,
+          payment_gateway_transaction_id: data.transaction.transaction_id || data.order.payment_gateway_transaction_id,
+          payment_gateway_transaction_time: data.transaction.transaction_time || data.order.payment_gateway_transaction_time,
+          payment_gateway_settlement_time: data.transaction.settlement_time || data.order.payment_gateway_settlement_time,
+          midtrans_redirect_url: data.transaction.redirect_url || activePayload.order.midtrans_redirect_url
+        } : {})
+      }
+    };
+    sessionStorage.setItem("itabaka_last_order_v1", JSON.stringify(activePayload));
+    renderInvoice(activePayload, activeSettings);
+    return paymentStatusText(activePayload.order) === "LUNAS";
+  } catch (error) {
+    console.warn("Could not refresh Midtrans invoice status:", error);
+    return false;
+  }
+}
+
+async function startMidtransPayment() {
+  const button = document.getElementById("payMidtransButton");
+  if (button) { button.disabled = true; button.textContent = "Menyiapkan pembayaran..."; }
+  const showGatewayNotice = (message, type = "") => {
+    const current = document.getElementById("midtransNotice");
+    if (current) { current.textContent = message; current.className = `invoice-midtrans-notice ${type}`; }
+  };
+  try {
+    const order = activePayload.order;
+    const previousStatus = String(order.payment_gateway_status || "PENDING").toUpperCase();
+    const needsNewToken = !order.midtrans_snap_token
+      || ["EXPIRE", "EXPIRED", "CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(previousStatus);
+    const transaction = needsNewToken
+      ? await requestMidtransTransaction(supabase, order.id, order.proof_token)
+      : { snap_token: order.midtrans_snap_token };
+    if (transaction.already_paid) {
+      showGatewayNotice("Pembayaran sudah tercatat lunas.", "success");
+      await refreshMidtransStatus();
+      return;
+    }
+    const snap = await loadMidtransSnap();
+    showGatewayNotice("Silakan selesaikan pembayaran di halaman Midtrans. Invoice akan diperbarui setelah notifikasi terverifikasi.");
+    launchMidtransSnap(snap, transaction.snap_token, {
+      onSuccess: async () => {
+        showGatewayNotice("Midtrans menerima pembayaran. Kami sedang menunggu konfirmasi resmi untuk memperbarui invoice.");
+        for (let attempt = 0; attempt < 5; attempt += 1) {
+          await new Promise(resolve => window.setTimeout(resolve, 1600));
+          if (await refreshMidtransStatus()) break;
+        }
+      },
+      onPending: async () => {
+        showGatewayNotice("Pembayaran masih pending. Selesaikan instruksi pembayaran dari Midtrans.");
+        await refreshMidtransStatus();
+      },
+      onError: async () => {
+        showGatewayNotice("Pembayaran belum berhasil. Kamu dapat mencoba kembali melalui tombol pembayaran.", "error");
+        await refreshMidtransStatus();
+      },
+      onClose: async () => {
+        showGatewayNotice("Halaman pembayaran ditutup. Invoice tetap menunggu pembayaran sampai transaksi terkonfirmasi.");
+        await refreshMidtransStatus();
+      }
+    });
+  } catch (error) {
+    showGatewayNotice(error?.message || "Gagal membuka pembayaran Midtrans.", "error");
+  } finally {
+    const currentButton = document.getElementById("payMidtransButton");
+    if (currentButton) { currentButton.disabled = false; currentButton.textContent = "Bayar via Midtrans"; }
+  }
 }
 
 function renderInvoice({ order, items }, settings) {
@@ -149,9 +258,12 @@ function renderInvoice({ order, items }, settings) {
   // Invoice is issued immediately using the customer's chosen plan.
   // The admin checks the transfer/proof at pickup or delivery; we do not wait
   // for that check before showing the planned amount on the customer invoice.
+  const isMidtransOrder = order.payment_provider === "MIDTRANS";
   const isCustomerPaid = paymentStatusText(order) === "LUNAS";
-  const paidAmount = isCustomerPaid ? totalAmount : paymentDue;
-  const remainingAmount = isCustomerPaid ? 0 : Math.max(totalAmount - paymentDue, 0);
+  const paidAmount = isMidtransOrder ? (isCustomerPaid ? totalAmount : 0) : (isCustomerPaid ? totalAmount : paymentDue);
+  const remainingAmount = isMidtransOrder
+    ? (isCustomerPaid ? 0 : totalAmount)
+    : (isCustomerPaid ? 0 : Math.max(totalAmount - paymentDue, 0));
 
   const warningHtml = warning
     ? `<div class="invoice-notice invoice-notice-error invoice-screen-only"><strong>Perhatian:</strong> ${escapeHtml(warning)}</div>`
@@ -165,6 +277,11 @@ function renderInvoice({ order, items }, settings) {
     <style>
       .invoice-page.polished{padding-top:38px;padding-bottom:58px}
       .invoice-page.polished .invoice-actions{margin-bottom:18px}
+      .invoice-midtrans-notice{margin:0 0 18px;padding:13px 15px;border:1px solid #ead9a2;border-radius:12px;background:#fff9e8;color:#624b0b;font-size:13px;line-height:1.5}
+      .invoice-midtrans-notice.success{background:#eef8f0;border-color:#cde8d1;color:#255b30}
+      .invoice-midtrans-notice.error{background:#fff0f0;border-color:#f2caca;color:#8a1d1d}
+      .invoice-action-buttons button{cursor:pointer}
+      .invoice-action-buttons button:disabled{opacity:.6;cursor:wait}
       .invoice-shell{max-width:980px;margin:0 auto}
       .invoice-document{--invoice-primary:${escapeHtml(primary)};--invoice-accent:${escapeHtml(accent)};background:#fff;border:1px solid #e5e5e5;border-radius:24px;box-shadow:0 24px 70px rgba(0,0,0,.08);overflow:hidden}
       .invoice-top-accent{height:8px;background:linear-gradient(90deg,var(--invoice-primary),var(--invoice-accent))}
@@ -241,11 +358,14 @@ function renderInvoice({ order, items }, settings) {
         </div>
         <div class="invoice-action-buttons">
           <a class="secondary inline-button" href="index.html">Pesan Lagi</a>
+          ${isMidtransOrder && !isCustomerPaid ? `<button id="payMidtransButton" class="primary" type="button">Bayar via Midtrans</button>` : ""}
+          ${isMidtransOrder && !isCustomerPaid && order.midtrans_redirect_url ? `<a class="secondary inline-button" href="${escapeHtml(order.midtrans_redirect_url)}" target="_blank" rel="noopener noreferrer">Buka halaman pembayaran</a>` : ""}
           <button id="printInvoice" class="primary" type="button">Cetak / Simpan PDF</button>
         </div>
       </div>
 
       ${warningHtml}
+      ${isMidtransOrder ? `<div id="midtransNotice" class="invoice-midtrans-notice ${isCustomerPaid ? "success" : ""}" role="status">${isCustomerPaid ? "Pembayaran telah dikonfirmasi oleh Midtrans. Invoice berstatus LUNAS." : "Invoice berhasil dibuat. Selesaikan pembayaran melalui Midtrans agar status invoice berubah menjadi LUNAS."}</div>` : ""}
 
       <div class="invoice-shell">
         <div id="invoice" class="invoice-document">
@@ -267,7 +387,7 @@ function renderInvoice({ order, items }, settings) {
                   <span>Tanggal</span>
                   <strong>${safeDate(order.created_at)}</strong>
                 </div>
-                <span class="invoice-status ${(order.customer_payment_status || (order.payment_plan === "FULL" ? "LUNAS" : "DP")) === "LUNAS" ? "is-paid" : ""}">${escapeHtml(paymentStatusText(order))}</span>
+                <span class="invoice-status ${isCustomerPaid ? "is-paid" : ""}">${escapeHtml(paymentStatusText(order))}</span>
               </div>
             </div>
 
@@ -342,7 +462,9 @@ function renderInvoice({ order, items }, settings) {
                 </div>
 
                 <div class="invoice-note">
-                  ${order.payment_plan === "FULL"
+                  ${isMidtransOrder
+                    ? (isCustomerPaid ? "Pembayaran Midtrans sudah terverifikasi. Simpan invoice ini sebagai bukti pembayaran." : "Menunggu pembayaran Midtrans. Invoice baru berstatus LUNAS setelah notifikasi pembayaran terverifikasi diterima.")
+                    : order.payment_plan === "FULL"
                     ? "Full Payment dipilih. Status invoice langsung LUNAS. Simpan invoice ini sebagai bukti pemesanan."
                     : isCustomerPaid
                       ? "Bukti pelunasan telah dikirim. Status invoice mengikuti laporan customer; pengecekan nominal tetap dilakukan admin."
@@ -396,6 +518,7 @@ function renderInvoice({ order, items }, settings) {
   document.getElementById("printInvoice")?.addEventListener("click", () => {
     printInvoiceDocument(order, settings);
   });
+  document.getElementById("payMidtransButton")?.addEventListener("click", startMidtransPayment);
 
   sessionStorage.removeItem("itabaka_invoice_warning_v1");
 }
@@ -472,7 +595,7 @@ function printInvoiceDocument(order, settings) {
 <html lang="id">
 <head>
 <meta charset="UTF-8">
-<title>${escapeHtml(order.invoice_no || "Invoice Circle Itabaka")}</title>
+<title>${escapeHtml(order.invoice_no || "Invoice Itabaka")}</title>
 <style>${printCss}</style>
 </head>
 <body>${invoiceHtml}</body>
