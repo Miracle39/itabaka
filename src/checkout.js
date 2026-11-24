@@ -1,11 +1,13 @@
 import "./styles.css";
 import { supabase } from "./lib/supabase.js";
 import { escapeHtml, formatDate, formatRupiah } from "./lib/format.js";
+import { loadMidtransSnap, launchMidtransSnap, requestMidtransTransaction } from "./lib/midtrans.js";
 
 const app = document.querySelector("#app");
 const CART_KEY = "itabaka_cart_v2";
 const SETTINGS_KEY = "itabaka_settings_v1";
 const DRAFT_KEY = "itabaka_checkout_draft_v1";
+const MIDTRANS_PENDING_KEY = "itabaka_midtrans_pending_order_v1";
 
 let cart = readSession(CART_KEY) || [];
 let settings = {
@@ -20,6 +22,8 @@ let settings = {
 };
 let currentStep = 1;
 let promoState = { code: "", valid: false, discount_amount: 0, member_name: "" };
+let pendingMidtransPayload = readSession(MIDTRANS_PENDING_KEY);
+let midtransBusy = false;
 
 const $ = id => document.getElementById(id);
 const total = () => cart.reduce((sum, item) => sum + Number(item.price) * item.qty, 0);
@@ -497,6 +501,206 @@ async function applyPromoCode() {
   }
 }
 
+
+function ensureMidtransCheckoutStyles() {
+  if (document.getElementById("itabakaMidtransCheckoutStyles")) return;
+  const style = document.createElement("style");
+  style.id = "itabakaMidtransCheckoutStyles";
+  style.textContent = `
+    .itabaka-midtrans-backdrop{position:fixed;inset:0;z-index:9998;background:rgba(15,18,24,.68);display:grid;place-items:center;padding:18px;overflow:auto}
+    .itabaka-midtrans-card{width:min(520px,100%);max-height:min(92vh,820px);overflow:auto;background:#fff;border-radius:20px;padding:24px;box-shadow:0 24px 80px rgba(0,0,0,.28);color:#171717}
+    .itabaka-midtrans-card h2{font-size:22px;line-height:1.25;margin:0 0 8px}
+    .itabaka-midtrans-card p{color:#60646c;line-height:1.55;margin:8px 0}
+    .itabaka-midtrans-meta{background:#f7f7f8;border:1px solid #e8e8eb;border-radius:12px;padding:12px 14px;margin:16px 0}
+    .itabaka-midtrans-meta div{display:flex;justify-content:space-between;gap:12px;padding:5px 0;font-size:14px}
+    .itabaka-midtrans-meta strong{text-align:right}
+    .itabaka-midtrans-actions{display:grid;gap:9px;margin-top:18px}
+    .itabaka-midtrans-actions button{width:100%;min-height:46px}
+    .itabaka-midtrans-status{padding:11px 12px;border-radius:10px;background:#f3f4f6;color:#454950;font-size:13px;line-height:1.5;margin-top:12px}
+    .itabaka-midtrans-status.error{background:#fff1f0;color:#a32118}
+    .itabaka-midtrans-status.success{background:#edf8f0;color:#176534}
+    .itabaka-midtrans-card .muted{font-size:13px}
+    @media(max-width:520px){.itabaka-midtrans-card{padding:20px;border-radius:16px}.itabaka-midtrans-card h2{font-size:20px}}
+  `;
+  document.head.append(style);
+}
+
+function persistPendingMidtransPayload() {
+  if (pendingMidtransPayload) writeSession(MIDTRANS_PENDING_KEY, pendingMidtransPayload);
+}
+
+function isVerifiedMidtransOrder(order) {
+  const status = String(order?.payment_gateway_status || "").toUpperCase();
+  return order?.payment_status === "LUNAS"
+    || order?.customer_payment_status === "LUNAS"
+    || status === "SETTLEMENT"
+    || status === "CAPTURE";
+}
+
+function redirectToPaidInvoice() {
+  if (!pendingMidtransPayload?.order) return;
+  writeSession("itabaka_last_order_v1", pendingMidtransPayload);
+  sessionStorage.removeItem(MIDTRANS_PENDING_KEY);
+  sessionStorage.removeItem("itabaka_invoice_warning_v1");
+  window.location.replace("invoice.html");
+}
+
+function renderPendingMidtransPanel(message = "Pesanan sudah tercatat. Selesaikan pembayaran untuk mendapatkan invoice lunas.", type = "") {
+  if (!pendingMidtransPayload?.order) return;
+  ensureMidtransCheckoutStyles();
+  let root = document.getElementById("itabakaMidtransCheckoutRoot");
+  if (!root) {
+    root = document.createElement("div");
+    root.id = "itabakaMidtransCheckoutRoot";
+    document.body.append(root);
+  }
+  const order = pendingMidtransPayload.order;
+  const invoiceNo = order.invoice_no || order.order_number || "-";
+  const amount = Number(order.total_amount || order.payment_amount_due || 0);
+  root.innerHTML = `
+    <div class="itabaka-midtrans-backdrop">
+      <section class="itabaka-midtrans-card" role="dialog" aria-modal="true" aria-labelledby="itabakaMidtransTitle">
+        <p class="eyebrow">PESANAN BERHASIL DIBUAT</p>
+        <h2 id="itabakaMidtransTitle">Selesaikan pembayaran</h2>
+        <p>Pesanan kamu sudah masuk. Admin dapat melihat status <strong>MENUNGGU PEMBAYARAN</strong>. Invoice final akan ditampilkan setelah pembayaran dikonfirmasi oleh Midtrans dan Supabase.</p>
+        <div class="itabaka-midtrans-meta">
+          <div><span>Nomor PO</span><strong>${escapeHtml(invoiceNo)}</strong></div>
+          <div><span>Total pembayaran</span><strong>${formatRupiah(amount)}</strong></div>
+          <div><span>Status</span><strong>MENUNGGU PEMBAYARAN</strong></div>
+        </div>
+        <div id="itabakaMidtransStatus" class="itabaka-midtrans-status ${type}">${escapeHtml(message)}</div>
+        <div class="itabaka-midtrans-actions">
+          <button id="itabakaMidtransPay" class="primary" type="button">${midtransBusy ? "Menyiapkan pembayaran..." : "Bayar / Lanjutkan Pembayaran"}</button>
+          <button id="itabakaMidtransCheck" class="secondary" type="button">Periksa Status Pembayaran</button>
+        </div>
+        <p class="muted">Jika popup pembayaran ditutup atau pembayaran belum selesai, kamu bisa melanjutkan dari sini tanpa mengisi checkout ulang.</p>
+      </section>
+    </div>`;
+  const payButton = document.getElementById("itabakaMidtransPay");
+  const checkButton = document.getElementById("itabakaMidtransCheck");
+  payButton.disabled = midtransBusy;
+  checkButton.disabled = midtransBusy;
+  payButton.addEventListener("click", startPendingMidtransPayment);
+  checkButton.addEventListener("click", () => checkPendingMidtransStatus(true));
+}
+
+function updatePendingMidtransNotice(message, type = "") {
+  const notice = document.getElementById("itabakaMidtransStatus");
+  if (notice) {
+    notice.textContent = message;
+    notice.className = `itabaka-midtrans-status ${type}`;
+  }
+}
+
+async function checkPendingMidtransStatus(showMessage = false) {
+  if (!pendingMidtransPayload?.order?.id || !pendingMidtransPayload?.order?.proof_token) return false;
+  try {
+    if (showMessage) updatePendingMidtransNotice("Memeriksa status pembayaran ke Supabase...");
+    const { data, error } = await supabase.functions.invoke("get-midtrans-payment-status", {
+      body: {
+        order_id: pendingMidtransPayload.order.id,
+        proof_token: pendingMidtransPayload.order.proof_token
+      }
+    });
+    if (error) throw error;
+    if (!data?.order) throw new Error("Status pesanan belum dapat dibaca.");
+    pendingMidtransPayload = {
+      ...pendingMidtransPayload,
+      order: {
+        ...pendingMidtransPayload.order,
+        ...data.order,
+        proof_token: pendingMidtransPayload.order.proof_token,
+        ...(data.transaction ? {
+          midtrans_snap_token: data.transaction.snap_token || pendingMidtransPayload.order.midtrans_snap_token,
+          midtrans_redirect_url: data.transaction.redirect_url || pendingMidtransPayload.order.midtrans_redirect_url,
+          payment_gateway_payment_type: data.transaction.payment_type || data.order.payment_gateway_payment_type,
+          payment_gateway_bank: data.transaction.bank || data.order.payment_gateway_bank,
+          payment_gateway_transaction_id: data.transaction.transaction_id || data.order.payment_gateway_transaction_id,
+          payment_gateway_transaction_time: data.transaction.transaction_time || data.order.payment_gateway_transaction_time,
+          payment_gateway_settlement_time: data.transaction.settlement_time || data.order.payment_gateway_settlement_time
+        } : {})
+      }
+    };
+    persistPendingMidtransPayload();
+    if (isVerifiedMidtransOrder(pendingMidtransPayload.order)) {
+      redirectToPaidInvoice();
+      return true;
+    }
+    if (showMessage) updatePendingMidtransNotice("Pembayaran belum terkonfirmasi. Jika kamu sudah membayar, tunggu sebentar lalu periksa kembali.", "");
+    return false;
+  } catch (error) {
+    console.warn("Could not check Midtrans payment status:", error);
+    if (showMessage) updatePendingMidtransNotice(error?.message || "Belum dapat memeriksa status pembayaran. Coba lagi sebentar.", "error");
+    return false;
+  }
+}
+
+async function pollPendingMidtransStatus() {
+  updatePendingMidtransNotice("Pembayaran diterima Midtrans. Menunggu konfirmasi resmi dari Supabase...");
+  for (let attempt = 0; attempt < 15; attempt += 1) {
+    await new Promise(resolve => window.setTimeout(resolve, 2000));
+    if (await checkPendingMidtransStatus(false)) return true;
+  }
+  updatePendingMidtransNotice("Pembayaran sedang menunggu konfirmasi. Kamu bisa menekan Periksa Status Pembayaran beberapa saat lagi.");
+  return false;
+}
+
+async function startPendingMidtransPayment() {
+  if (midtransBusy || !pendingMidtransPayload?.order) return;
+  midtransBusy = true;
+  renderPendingMidtransPanel("Menyiapkan halaman pembayaran Midtrans...");
+  try {
+    const order = pendingMidtransPayload.order;
+    const transaction = await requestMidtransTransaction(supabase, order.id, order.proof_token);
+    if (transaction.already_paid) {
+      await checkPendingMidtransStatus(true);
+      if (!isVerifiedMidtransOrder(pendingMidtransPayload?.order)) {
+        updatePendingMidtransNotice("Midtrans menyatakan transaksi sudah dibayar. Menunggu pembaruan status dari Supabase.");
+      }
+      return;
+    }
+    pendingMidtransPayload.order = {
+      ...pendingMidtransPayload.order,
+      payment_provider: "MIDTRANS",
+      payment_gateway_status: "PENDING",
+      midtrans_snap_token: transaction.snap_token,
+      midtrans_redirect_url: transaction.redirect_url || pendingMidtransPayload.order.midtrans_redirect_url
+    };
+    persistPendingMidtransPayload();
+    const snap = await loadMidtransSnap();
+    updatePendingMidtransNotice("Silakan selesaikan pembayaran pada popup Midtrans.");
+    launchMidtransSnap(snap, transaction.snap_token, {
+      onSuccess: async () => {
+        await pollPendingMidtransStatus();
+      },
+      onPending: async () => {
+        updatePendingMidtransNotice("Pembayaran masih pending. Selesaikan instruksi pembayaran, lalu periksa status kembali.");
+        await checkPendingMidtransStatus(false);
+      },
+      onError: async () => {
+        updatePendingMidtransNotice("Pembayaran belum berhasil. Kamu bisa mencoba kembali tanpa mengisi checkout ulang.", "error");
+        await checkPendingMidtransStatus(false);
+      },
+      onClose: async () => {
+        updatePendingMidtransNotice("Popup pembayaran ditutup. Pesanan tetap tersimpan dan masih menunggu pembayaran.");
+        await checkPendingMidtransStatus(false);
+      }
+    });
+  } catch (error) {
+    console.error("Midtrans checkout failed:", error);
+    updatePendingMidtransNotice(error?.message || "Pembayaran belum dapat disiapkan. Coba lagi.", "error");
+  } finally {
+    midtransBusy = false;
+    const payButton = document.getElementById("itabakaMidtransPay");
+    const checkButton = document.getElementById("itabakaMidtransCheck");
+    if (payButton) {
+      payButton.disabled = false;
+      payButton.textContent = "Bayar / Lanjutkan Pembayaran";
+    }
+    if (checkButton) checkButton.disabled = false;
+  }
+}
+
 async function submitOrder(event) {
   event.preventDefault();
   if (currentStep !== 2) return;
@@ -585,41 +789,24 @@ async function submitOrder(event) {
   }
 
   if (useMidtrans) {
-    let gatewayData = null;
-    let gatewayWarning = "";
-    try {
-      gatewayData = await (async () => {
-        const { data: result, error } = await supabase.functions.invoke("create-midtrans-transaction", {
-          body: { order_id: data.id, proof_token: data.proof_token }
-        });
-        if (error) throw new Error(error.message || "Gagal menyiapkan pembayaran Midtrans.");
-        if (result?.error) throw new Error(result.error);
-        if (!result?.snap_token && !result?.already_paid) throw new Error("Token pembayaran Midtrans tidak diterima.");
-        return result;
-      })();
-    } catch (error) {
-      console.error("Midtrans transaction creation failed:", error);
-      gatewayWarning = `Pesanan berhasil dibuat, tetapi pembayaran Midtrans belum siap: ${error?.message || "Terjadi kendala."} Kamu dapat mencoba lagi dari invoice.`;
-    }
-
-    const invoiceOrder = {
-      ...data,
-      payment_provider: "MIDTRANS",
-      payment_gateway_status: gatewayData?.already_paid ? "SETTLEMENT" : "PENDING",
-      customer_payment_status: gatewayData?.already_paid ? "LUNAS" : "DP",
-      payment_status: gatewayData?.already_paid ? "LUNAS" : "DP",
-      paid_amount: gatewayData?.already_paid ? Number(data.total_amount || data.payment_amount_due || 0) : 0,
-      midtrans_snap_token: gatewayData?.snap_token || null,
-      midtrans_redirect_url: gatewayData?.redirect_url || null,
-      proof_token: data.proof_token
+    pendingMidtransPayload = {
+      order: {
+        ...data,
+        payment_provider: "MIDTRANS",
+        payment_gateway_status: "PENDING",
+        customer_payment_status: "DP",
+        payment_status: "DP",
+        paid_amount: 0,
+        proof_token: data.proof_token
+      },
+      items: cart.map(item => ({ ...item }))
     };
-
-    writeSession("itabaka_last_order_v1", { order: invoiceOrder, items: cart });
+    persistPendingMidtransPayload();
     sessionStorage.removeItem(CART_KEY);
     sessionStorage.removeItem(DRAFT_KEY);
-    if (gatewayWarning) sessionStorage.setItem("itabaka_invoice_warning_v1", gatewayWarning);
-    else sessionStorage.removeItem("itabaka_invoice_warning_v1");
-    window.location.href = "invoice.html";
+    cart = [];
+    renderPendingMidtransPanel("Pesanan berhasil dibuat. Menyiapkan popup pembayaran...");
+    await startPendingMidtransPayment();
     return;
   }
 
@@ -754,7 +941,10 @@ $("submitButton").disabled = fullPaymentUnavailable;
 renderSummary();
 renderPaymentInfo();
 
-if (!cart.length) {
+if (pendingMidtransPayload?.order?.id && pendingMidtransPayload?.order?.proof_token) {
+  renderPendingMidtransPanel("Pesanan kamu masih menunggu pembayaran. Lanjutkan pembayaran atau periksa statusnya.");
+  await checkPendingMidtransStatus(false);
+} else if (!cart.length) {
   showNotice("Keranjang kosong. Kembali ke produk untuk menambahkan pesanan.", "error");
   $("toPayment").disabled = true;
   $("submitButton").disabled = true;
