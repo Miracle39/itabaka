@@ -7,6 +7,8 @@ const app = document.querySelector("#app");
 let products = [];
 let orders = [];
 let apparelTypes = [];
+let contentPages = [];
+let heroSlides = [];
 let settings = {};
 let editingProductId = null;
 let currentProductImageUrl = null;
@@ -14,6 +16,9 @@ let productImagePreviewObjectUrl = null;
 let ordersPerPage = 10;
 let currentPage = 1;
 let bootBusy = false;
+let analyticsPeriod = "30";
+let analyticsSearchEvents = [];
+let analyticsProductEvents = [];
 
 const $ = (selector) => document.querySelector(selector);
 
@@ -138,7 +143,7 @@ async function getSession() {
 }
 
 function hrefFor(target) {
-  return target === "products" ? "/admin.html"
+  return target === "products" || target === "analytics" ? (target === "analytics" ? "/admin.html?page=analytics" : "/admin.html")
     : target === "apparelTypes" ? "/admin.html?page=apparelTypes"
     : target === "allOrders" ? "/admin-all-orders.html"
     : target === "merchandise" ? "/admin-orders.html"
@@ -162,6 +167,7 @@ function shell(session) {
           </a>
           <nav class="main-nav">
             ${nav("products","Produk")}
+            ${nav("analytics","Analytics")}
             ${nav("allOrders","Semua Order")}
             ${nav("merchandise","Merchandise")}
             ${nav("apparel","Apparel")}
@@ -191,7 +197,7 @@ function shell(session) {
 async function loadProducts() {
   const { data, error } = await supabase.from("products").select(`
     id,code,name,description,price,image_url,stock,active,sort_order,
-    category,apparel_type,available_sizes,created_at,updated_at
+    category,apparel_type,available_sizes,featured,created_at,updated_at
   `).order("sort_order").order("name");
   if (error) throw error;
   products = data || [];
@@ -233,6 +239,114 @@ async function loadOrders() {
   `).order("created_at", {ascending:false});
   if (error) throw error;
   orders = data || [];
+
+  // Ambil transaction_id asli dari riwayat Midtrans. Tombol batal manual
+  // hanya tersedia jika transaksi belum memiliki transaction_id.
+  const { data: midtransRows, error: midtransError } = await supabase
+    .from("midtrans_transactions")
+    .select("order_id,transaction_id,transaction_status,created_at")
+    .order("created_at", { ascending: false });
+  if (midtransError) throw midtransError;
+  const latestMidtransByOrder = new Map();
+  for (const row of (midtransRows || [])) {
+    if (!latestMidtransByOrder.has(row.order_id)) latestMidtransByOrder.set(row.order_id, row);
+  }
+  orders = orders.map(order => {
+    const transaction = latestMidtransByOrder.get(order.id) || null;
+    return {
+      ...order,
+      midtrans_transaction_id: transaction?.transaction_id || null,
+      midtrans_transaction_record_id: transaction?.order_id || null,
+      midtrans_transaction_status: transaction?.transaction_status || null,
+    };
+  });
+}
+
+async function loadAnalyticsEvents() {
+  const [searchResult, productResult] = await Promise.all([
+    supabase.from("product_search_events").select("id,search_term,created_at").order("created_at", {ascending:false}).limit(10000),
+    supabase.from("product_view_events").select("id,product_id,search_term,created_at").order("created_at", {ascending:false}).limit(10000)
+  ]);
+  if (searchResult.error) throw searchResult.error;
+  if (productResult.error) throw productResult.error;
+  analyticsSearchEvents = searchResult.data || [];
+  analyticsProductEvents = productResult.data || [];
+}
+
+function analyticsDateInPeriod(value) {
+  if (analyticsPeriod === "all") return true;
+  const date = value ? new Date(value) : null;
+  if (!date || Number.isNaN(date.getTime())) return false;
+  const days = Number(analyticsPeriod);
+  const cutoff = new Date();
+  cutoff.setDate(cutoff.getDate() - days);
+  return date >= cutoff;
+}
+
+function analyticsOrderVerified(order) {
+  const gateway = String(order.payment_gateway_status || "").toUpperCase();
+  if (order.payment_provider === "MIDTRANS") {
+    return order.payment_status === "LUNAS" || gateway === "SETTLEMENT" || gateway === "CAPTURE";
+  }
+  return Boolean(order.payment_verified_at) || order.payment_status === "LUNAS" || Number(order.paid_amount || 0) > 0;
+}
+
+function analyticsOrderDate(order) {
+  return order.payment_gateway_settlement_time || order.payment_verified_at || order.created_at;
+}
+
+function analyticsTabs(active) {
+  return `<div class="analytics-tabs"><a class="${active === "overview" ? "active" : ""}" href="/admin.html">Dashboard Overview</a><a class="${active === "analytics" ? "active" : ""}" href="/admin.html?page=analytics">Analytics</a></div>`;
+}
+
+function renderAnalyticsPage() {
+  const searchEvents = analyticsSearchEvents.filter(event => analyticsDateInPeriod(event.created_at));
+  const productEvents = analyticsProductEvents.filter(event => analyticsDateInPeriod(event.created_at));
+  const verifiedOrders = orders.filter(order => analyticsOrderVerified(order) && analyticsDateInPeriod(analyticsOrderDate(order)));
+  const sales = new Map();
+  for (const order of verifiedOrders) {
+    for (const item of order.order_items || []) {
+      const key = item.product_id || item.product_name;
+      const row = sales.get(key) || {product_id:item.product_id, name:item.product_name || "Produk", quantity:0, revenue:0};
+      row.quantity += Number(item.quantity || 0);
+      row.revenue += Number(item.subtotal || (Number(item.unit_price || 0) * Number(item.quantity || 0)));
+      sales.set(key,row);
+    }
+  }
+  const sortedSales = [...sales.values()].sort((a,b)=>b.quantity-a.quantity);
+  const searchTerms = new Map();
+  for (const event of searchEvents) {
+    const term = String(event.search_term || "").trim().toLowerCase();
+    if (!term) continue;
+    const row = searchTerms.get(term) || {term,count:0}; row.count++; searchTerms.set(term,row);
+  }
+  const sortedTerms = [...searchTerms.values()].sort((a,b)=>b.count-a.count);
+  const searchClicks = new Map();
+  for (const event of productEvents) {
+    const term = String(event.search_term || "").trim();
+    if (!term || !event.product_id) continue;
+    searchClicks.set(event.product_id,(searchClicks.get(event.product_id)||0)+1);
+  }
+  const productsById = new Map(products.map(product=>[product.id,product]));
+  const interestRows = [...searchClicks.entries()].map(([id,clicks])=>{
+    const product=productsById.get(id); const sold=sales.get(id)?.quantity||0;
+    return {id,name:product?.name||"Produk dihapus",clicks,sold};
+  }).sort((a,b)=>b.clicks-a.clicks);
+  const lowSales = interestRows.filter(row=>row.clicks>0 && row.sold < row.clicks).slice(0,10);
+  const fmt = n => Number(n||0).toLocaleString("id-ID");
+  const rows = (items, empty, render) => items.length ? items.map(render).join("") : `<tr><td colspan="4" class="analytics-empty">${empty}</td></tr>`;
+  const periodLabel = analyticsPeriod === "all" ? "Sepanjang waktu" : `${analyticsPeriod} hari terakhir`;
+  $("#pageContent").innerHTML = `
+    <section class="page-title-row analytics-title"><div><div class="kicker">DASHBOARD / INSIGHTS</div><h1>Analytics</h1><p class="muted">Pantau performa produk dan minat customer berdasarkan aktivitas aktual.</p></div>
+      <label class="analytics-period-label">Periode<select id="analyticsPeriod"><option value="7" ${analyticsPeriod==="7"?"selected":""}>7 Hari</option><option value="30" ${analyticsPeriod==="30"?"selected":""}>30 Hari</option><option value="90" ${analyticsPeriod==="90"?"selected":""}>90 Hari</option><option value="all" ${analyticsPeriod==="all"?"selected":""}>All Time</option></select></label></section>
+    <div class="analytics-period-note">Menampilkan data: <strong>${periodLabel}</strong>. Penjualan hanya menghitung pesanan dengan pembayaran terverifikasi.</div>
+    <section class="stats-grid analytics-stats"><div class="stat-card"><span>Unit Terjual Terverifikasi</span><strong>${fmt(sortedSales.reduce((sum,row)=>sum+row.quantity,0))}</strong></div><div class="stat-card"><span>Order Terverifikasi</span><strong>${fmt(verifiedOrders.length)}</strong></div><div class="stat-card"><span>Total Pencarian</span><strong>${fmt(searchEvents.length)}</strong></div><div class="stat-card"><span>Produk Dibuka dari Pencarian</span><strong>${fmt([...searchClicks.values()].reduce((a,b)=>a+b,0))}</strong></div></section>
+    <section class="analytics-grid">
+      <article class="panel-card analytics-panel"><div class="panel-head"><div><div class="kicker">TOP PERFORMANCE</div><h2>Best Selling Products</h2><p>Diurutkan berdasarkan jumlah unit dari order terverifikasi.</p></div></div><div class="analytics-table-wrap"><table class="analytics-table"><thead><tr><th>Produk</th><th>Unit Terjual</th><th>Nilai Item</th></tr></thead><tbody>${rows(sortedSales.slice(0,10),"Belum ada penjualan terverifikasi pada periode ini.",row=>`<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${fmt(row.quantity)}</td><td>${formatRupiah(row.revenue)}</td></tr>`)}</tbody></table></div></article>
+      <article class="panel-card analytics-panel"><div class="panel-head"><div><div class="kicker">CUSTOMER SEARCH</div><h2>Most Searched</h2><p>Kata kunci yang paling sering dicari customer.</p></div></div><div class="analytics-table-wrap"><table class="analytics-table"><thead><tr><th>Kata kunci</th><th>Jumlah pencarian</th></tr></thead><tbody>${rows(sortedTerms.slice(0,10),"Belum ada aktivitas pencarian pada periode ini.",row=>`<tr><td><strong>${escapeHtml(row.term)}</strong></td><td>${fmt(row.count)}</td></tr>`)}</tbody></table></div></article>
+      <article class="panel-card analytics-panel analytics-wide"><div class="panel-head"><div><div class="kicker">SEARCH CONVERSION OPPORTUNITY</div><h2>High Search, Low Sales</h2><p>Produk yang sering dibuka dari hasil pencarian, tetapi jumlah unit terjualnya masih lebih rendah dari klik pencarian.</p></div></div><div class="analytics-table-wrap"><table class="analytics-table"><thead><tr><th>Produk</th><th>Klik dari pencarian</th><th>Unit terjual</th><th>Selisih</th></tr></thead><tbody>${rows(lowSales,"Belum ada produk dengan minat pencarian dan penjualan rendah pada periode ini.",row=>`<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${fmt(row.clicks)}</td><td>${fmt(row.sold)}</td><td><span class="analytics-gap">${fmt(Math.max(0,row.clicks-row.sold))}</span></td></tr>`)}</tbody></table></div></article>
+    </section>`;
+  $("#analyticsPeriod").onchange = event => { analyticsPeriod = event.target.value; renderAnalyticsPage(); };
 }
 
 async function loadSettings() {
@@ -244,6 +358,22 @@ async function loadSettings() {
   `).eq("id",1).maybeSingle();
   if (error) throw error;
   settings = data || {};
+}
+
+async function loadContentPages() {
+  const { data, error } = await supabase.from("site_pages")
+    .select("slug,title,content,active,sort_order")
+    .order("sort_order");
+  if (error) throw error;
+  contentPages = data || [];
+}
+
+async function loadHeroSlides() {
+  const { data, error } = await supabase.from("site_hero_slides")
+    .select("id,image_url,title,subtitle,button_text,button_url,sort_order,is_active")
+    .order("sort_order").order("created_at");
+  if (error) throw error;
+  heroSlides = data || [];
 }
 
 function getOrderItemApparelType(item) {
@@ -315,7 +445,8 @@ function getOrderPaymentSummary(order) {
     const statusLabel = isPaid
       ? "LUNAS"
       : ["EXPIRE", "EXPIRED"].includes(gatewayStatus) ? "KEDALUWARSA"
-      : ["CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(gatewayStatus) ? "GAGAL"
+      : ["CANCEL", "CANCELLED"].includes(gatewayStatus) ? "DIBATALKAN"
+      : ["DENY", "FAILURE", "FAILED"].includes(gatewayStatus) ? "GAGAL"
       : "MENUNGGU PEMBAYARAN";
     return {
       total, due: total, paid: isPaid ? total : 0, remaining: isPaid ? 0 : total,
@@ -363,6 +494,7 @@ function renderProductsPage() {
       <button id="exportOrders" class="btn primary">Export Semua Order ke Excel</button>
     </section>
 
+
     <section class="stats-grid">
       <div class="stat-card"><span>Total PO</span><strong>${orders.length}</strong></div>
       <div class="stat-card"><span>Order Merchandise</span><strong>${merch}</strong></div>
@@ -408,6 +540,7 @@ function renderProductsPage() {
                 <option value="false">Nonaktif</option>
               </select>
             </label>
+            <label class="toggle-row"><input id="pFeatured" type="checkbox"> Tampilkan sebagai Featured Product di Home</label>
             <label>Foto Produk
               <input id="pImageFile" type="file" accept="image/png,image/jpeg,image/webp">
             </label>
@@ -608,7 +741,7 @@ function renderCatalogList() {
           <span class="product-code">${escapeHtml(p.code)}</span>
           <span class="status-pill ${p.active ? "active":"inactive"}">${p.active ? "AKTIF":"NONAKTIF"}</span>
         </div>
-        <h3>${escapeHtml(p.name)}</h3>
+        <h3>${escapeHtml(p.name)}${p.featured ? ' <span class="status-pill active">FEATURED</span>' : ""}</h3>
         <p class="catalog-desc">${escapeHtml(p.description || "Tidak ada deskripsi.")}</p>
         <div class="catalog-details">
           <div><span>Kategori</span><strong>${productCategoryLabel(p.category, p.apparel_type)}</strong></div>
@@ -696,6 +829,7 @@ function editProduct(id) {
   $("#pStock").value = p.stock ?? "";
   $("#pSizes").value = (p.available_sizes || []).join(", ");
   $("#pActive").value = String(p.active);
+  $("#pFeatured").checked = p.featured === true;
   currentProductImageUrl = p.image_url || null;
   $("#productImagePreviewWrap")?.classList.remove("hidden");
   if (productImagePreviewObjectUrl) URL.revokeObjectURL(productImagePreviewObjectUrl);
@@ -718,6 +852,7 @@ function resetProductForm() {
   renderApparelTypeOptions();
   syncApparelTypeField();
   $("#pActive").value = "true";
+  if ($("#pFeatured")) $("#pFeatured").checked = false;
   $("#productFormTitle").textContent = "Tambah Produk";
   if (products.length && $("#pCode")) $("#pCode").value = generateProductCode($("#pCategory").value);
   $("#cancelEdit").classList.add("hidden");
@@ -819,7 +954,8 @@ async function saveProduct(e) {
       stock: $("#pStock").value === "" ? null : Number($("#pStock").value),
       available_sizes: category === "MERCHANDISE" ? [] : [...new Set(sizes)],
       image_url: imageUrl,
-      active: $("#pActive").value === "true"
+      active: $("#pActive").value === "true",
+      featured: $("#pFeatured").checked
     };
 
     if (!payload.code || !payload.name) throw new Error("Kode dan nama produk wajib diisi.");
@@ -1004,11 +1140,11 @@ function renderOrdersTable(mode) {
               <td>${itemHtml}</td>
               <td><strong>${o.delivery_method === "SHIP_TO_ADDRESS" ? "Dikirim" : "Booth CF24"}</strong><small>${o.delivery_method === "SHIP_TO_ADDRESS" ? escapeHtml(o.customer_address || "-") : "Ambil langsung"}</small></td>
               <td><strong>${formatRupiah(payment.total)}</strong><small>${o.payment_plan === "FULL" ? "Full Payment" : "DP"} · ${escapeHtml(paymentMethodLabel(o))}</small><small>Terbayar ${formatRupiah(payment.paid)}</small></td>
-              <td><span class="status-pill ${payment.isPaidStatus ? "paid" : "pending"}">${escapeHtml(payment.statusLabel)}</span><small>Sisa aktual ${formatRupiah(payment.remaining)}</small></td>
+              <td><span class="status-pill ${payment.isPaidStatus ? "paid" : payment.statusLabel === "DIBATALKAN" ? "cancelled" : payment.statusLabel === "KEDALUWARSA" ? "expired" : "pending"}">${escapeHtml(payment.statusLabel)}</span><small>Sisa aktual ${formatRupiah(payment.remaining)}</small></td>
               <td><div class="row-actions">
                 <button class="btn tiny ghost" data-detail="${o.id}" type="button">Detail</button>
                 <button class="btn tiny ghost" data-invoice="${o.id}" type="button">Invoice</button>
-                ${o.payment_provider === "MIDTRANS" ? `<span class="muted small">Otomatis via Midtrans</span>` : hasInitialProof ? (initialPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialPayment.id}" type="button">Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Bukti Pembayaran</button>`) : `<span class="no-proof">Bukti pembayaran belum ada</span>`}
+                ${o.payment_provider === "MIDTRANS" ? `${!payment.isPaidStatus && !o.midtrans_transaction_id && !o.payment_gateway_transaction_id && !["EXPIRE","EXPIRED","CANCEL","CANCELLED","CANCELLED_LOCAL"].includes(String(o.payment_gateway_status || "").toUpperCase()) ? `<button class="btn tiny danger" data-cancel-midtrans="${o.id}" type="button">Batalkan</button>` : (o.midtrans_transaction_id || o.payment_gateway_transaction_id) ? `<span class="muted small">Tidak tersedia untuk pembatalan manual</span>` : `<span class="muted small">Sudah dibatalkan / kedaluwarsa</span>`}` : hasInitialProof ? (initialPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialPayment.id}" type="button">Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Bukti Pembayaran</button>`) : `<span class="no-proof">Bukti pembayaran belum ada</span>`}
 
               </div></td>
             </tr>
@@ -1024,6 +1160,7 @@ function renderOrdersTable(mode) {
   document.querySelectorAll("[data-invoice]").forEach(b=>b.onclick=()=>viewOrderInvoice(b.dataset.invoice));
   document.querySelectorAll("[data-edit-payment]").forEach(b=>b.onclick=()=>openPaymentEditor(b.dataset.editPayment));
   document.querySelectorAll("[data-save-payment-check]").forEach(b=>b.onclick=()=>saveInternalPaymentCheck(b.dataset.orderId,b.dataset.savePaymentCheck,mode));
+  document.querySelectorAll("[data-cancel-midtrans]").forEach(b=>b.onclick=()=>cancelMidtransOrder(b.dataset.cancelMidtrans,mode));
 
   $("#pagination").innerHTML = pages > 1 ? `
     <div class="pagination">
@@ -1059,7 +1196,7 @@ function renderOrderDetail(o, mode) {
     <div class="detail-grid">
       <div><span>Customer</span><strong>${escapeHtml(o.customer_name)}</strong><small>${escapeHtml(o.customer_email || "-")}</small><small>${escapeHtml(o.customer_phone || o.customer_contact || "-")}</small></div>
       <div><span>Pengiriman</span><strong>${delivery}</strong></div>
-      <div><span>Pembayaran</span><strong>${o.payment_plan==="FULL"?"Full Payment":"DP"} · ${escapeHtml(paymentMethodLabel(o))}</strong><small>Status <span class="status-pill ${payment.isPaidStatus ? "paid" : "pending"}">${escapeHtml(payment.statusLabel)}</span></small><small>${payment.verified ? "Dibayar" : (o.payment_provider === "MIDTRANS" ? "Menunggu" : "Sesuai rencana")} ${formatRupiah(payment.paid)}</small><small>${payment.verified ? "Sisa" : "Sisa pembayaran"} ${formatRupiah(payment.remaining)}</small><small>${o.payment_provider === "MIDTRANS" ? (o.payment_gateway_settlement_time ? "Lunas " + formatDate(o.payment_gateway_settlement_time) : o.payment_gateway_transaction_time ? "Transaksi " + formatDate(o.payment_gateway_transaction_time) : "Status otomatis dari notifikasi Midtrans") : payment.verified ? (o.payment_verified_at ? "Dicek " + formatDate(o.payment_verified_at) : "Pembayaran tercatat") : "Akan dicek saat serah-terima"}</small></div>
+      <div><span>Pembayaran</span><strong>${o.payment_plan==="FULL"?"Full Payment":"DP"} · ${escapeHtml(paymentMethodLabel(o))}</strong><small>Status <span class="status-pill ${payment.isPaidStatus ? "paid" : payment.statusLabel === "DIBATALKAN" ? "cancelled" : payment.statusLabel === "KEDALUWARSA" ? "expired" : "pending"}">${escapeHtml(payment.statusLabel)}</span></small><small>${payment.verified ? "Dibayar" : (o.payment_provider === "MIDTRANS" ? "Menunggu" : "Sesuai rencana")} ${formatRupiah(payment.paid)}</small><small>${payment.verified ? "Sisa" : "Sisa pembayaran"} ${formatRupiah(payment.remaining)}</small><small>${o.payment_provider === "MIDTRANS" ? (o.payment_gateway_settlement_time ? "Lunas " + formatDate(o.payment_gateway_settlement_time) : o.payment_gateway_transaction_time ? "Transaksi " + formatDate(o.payment_gateway_transaction_time) : "Status otomatis dari notifikasi Midtrans") : payment.verified ? (o.payment_verified_at ? "Dicek " + formatDate(o.payment_verified_at) : "Pembayaran tercatat") : "Akan dicek saat serah-terima"}</small></div>
     </div>
     <div class="detail-products"><span>Produk</span>
       ${items.map(i=>{
@@ -1075,7 +1212,7 @@ function renderOrderDetail(o, mode) {
       <div class="detail-product-row"><span>Status invoice customer</span><strong>${escapeHtml(o.payment_provider === "MIDTRANS" ? payment.statusLabel : (o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP")))}</strong></div>
     </div>
     <div class="detail-products internal-payment-review"><span>${o.payment_provider === "MIDTRANS" ? "Verifikasi Pembayaran Midtrans" : "Bukti Pembayaran · Pengecekan Internal"}</span>
-      ${o.payment_provider === "MIDTRANS" ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>${escapeHtml(payment.statusLabel)}</strong><small style="display:block;color:#777;margin:4px 0">Metode: ${escapeHtml(paymentMethodLabel(o))}</small><small style="display:block;color:#777;margin:4px 0">ID Transaksi: ${escapeHtml(o.payment_gateway_transaction_id || "Belum tersedia")}</small><small style="display:block;color:#777;margin:4px 0">Waktu transaksi: ${o.payment_gateway_transaction_time ? escapeHtml(formatDate(o.payment_gateway_transaction_time)) : "Belum tersedia"}</small><small style="display:block;color:#777;margin:4px 0">Waktu pelunasan: ${o.payment_gateway_settlement_time ? escapeHtml(formatDate(o.payment_gateway_settlement_time)) : "Belum tersedia"}</small><p class="muted small">Status pembayaran diverifikasi otomatis melalui notifikasi Midtrans. Bukti transfer manual tidak diperlukan.</p></div>` : `${(o.payment_proof_path || initialProofPayment?.proof_path) ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>Bukti Full Payment</strong><small style="display:block;color:#777;margin:4px 0 8px">${o.payment_proof_uploaded_at ? "Upload " + formatDate(o.payment_proof_uploaded_at) : "Bukti pembayaran tersimpan"}</small>${initialProofPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialProofPayment.id}" type="button">Lihat Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Lihat Bukti Pembayaran</button>`}</div>` : `<p class="muted small">Belum ada bukti pembayaran yang tercatat.</p>`}`}
+      ${o.payment_provider === "MIDTRANS" ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>${escapeHtml(payment.statusLabel)}</strong><small style="display:block;color:#777;margin:4px 0">Metode: ${escapeHtml(paymentMethodLabel(o))}</small><small style="display:block;color:#777;margin:4px 0">ID Transaksi: ${escapeHtml(o.payment_gateway_transaction_id || "Belum tersedia")}</small><small style="display:block;color:#777;margin:4px 0">Waktu transaksi: ${o.payment_gateway_transaction_time ? escapeHtml(formatDate(o.payment_gateway_transaction_time)) : "Belum tersedia"}</small><small style="display:block;color:#777;margin:4px 0">Waktu pelunasan: ${o.payment_gateway_settlement_time ? escapeHtml(formatDate(o.payment_gateway_settlement_time)) : "Belum tersedia"}</small><p class="muted small">Status pembayaran diverifikasi otomatis melalui notifikasi Midtrans. Jika belum dibayar, admin dapat membatalkan transaksi dari sini.</p>${!payment.isPaidStatus && !o.midtrans_transaction_id && !o.payment_gateway_transaction_id && !["EXPIRE","EXPIRED","CANCEL","CANCELLED","CANCELLED_LOCAL"].includes(String(o.payment_gateway_status || "").toUpperCase()) ? `<button class="btn tiny danger" data-cancel-midtrans="${o.id}" type="button">Batalkan Pesanan</button>` : (o.midtrans_transaction_id || o.payment_gateway_transaction_id) ? `<p class="muted small">Pembatalan manual tidak tersedia karena Midtrans sudah memiliki Transaction ID.</p>` : ""}</div>` : `${(o.payment_proof_path || initialProofPayment?.proof_path) ? `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><strong>Bukti Full Payment</strong><small style="display:block;color:#777;margin:4px 0 8px">${o.payment_proof_uploaded_at ? "Upload " + formatDate(o.payment_proof_uploaded_at) : "Bukti pembayaran tersimpan"}</small>${initialProofPayment?.proof_path ? `<button class="btn tiny ghost" data-order-id="${o.id}" data-payment-proof="${initialProofPayment.id}" type="button">Lihat Bukti Pembayaran</button>` : `<button class="btn tiny ghost" data-proof="${o.id}" type="button">Lihat Bukti Pembayaran</button>`}</div>` : `<p class="muted small">Belum ada bukti pembayaran yang tercatat.</p>`}`}
       ${o.payment_provider === "MIDTRANS" ? "" : (o.order_payments || []).filter(p => p.payment_type === "INITIAL").map(p => {
         const reviewLabel = p.internal_status === "MATCHED" ? "Sesuai" : p.internal_status === "CONTACT" ? "Perlu hubungi customer" : "Belum dicek";
         return `<div class="internal-payment-row" style="border:1px solid #e7e7e7;border-radius:12px;padding:13px;margin:10px 0"><small>Nominal dilaporkan ${formatRupiah(p.reported_amount)} · ${reviewLabel}</small><label style="font-size:12px">Nominal yang terlihat di rekening<input data-reported-amount="${p.id}" type="number" min="1" step="1" value="${formatThousands(p.reported_amount || p.expected_amount)}"></label><label style="font-size:12px">Hasil pengecekan<select data-internal-status="${p.id}"><option value="PENDING" ${p.internal_status === "PENDING" ? "selected" : ""}>Belum dicek</option><option value="MATCHED" ${p.internal_status === "MATCHED" ? "selected" : ""}>Sesuai</option><option value="CONTACT" ${p.internal_status === "CONTACT" ? "selected" : ""}>Perlu hubungi customer</option></select></label><input data-internal-note="${p.id}" type="text" maxlength="500" placeholder="Catatan internal" value="${escapeHtml(p.internal_note || "")}"><button class="btn tiny primary" data-order-id="${o.id}" data-save-payment-check="${p.id}" type="button">Simpan Pengecekan</button></div>`;
@@ -1212,7 +1349,7 @@ function viewOrderInvoice(id) {
   const paymentMethod = paymentMethodLabel(o);
   const gatewayStatus = String(o.payment_gateway_status || "PENDING").toUpperCase();
   const statusLabel = o.payment_provider === "MIDTRANS"
-    ? (gatewayPaid ? "LUNAS" : ["EXPIRE", "EXPIRED"].includes(gatewayStatus) ? "KEDALUWARSA" : ["CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(gatewayStatus) ? "GAGAL" : "MENUNGGU PEMBAYARAN")
+    ? (gatewayPaid ? "LUNAS" : ["EXPIRE", "EXPIRED"].includes(gatewayStatus) ? "KEDALUWARSA" : ["CANCEL", "CANCELLED"].includes(gatewayStatus) ? "DIBATALKAN" : ["DENY", "FAILURE", "FAILED"].includes(gatewayStatus) ? "GAGAL" : "MENUNGGU PEMBAYARAN")
     : o.customer_payment_status || (o.payment_plan === "FULL" ? "LUNAS" : "DP");
   const statusClass = statusLabel === "LUNAS" ? "paid" : "dp";
   const itemRows = items.map(item => {
@@ -1296,6 +1433,46 @@ async function viewSettlementProofPath(orderId) {
     : `<img class="proof-image" src="${escapeHtml(data.signedUrl)}" alt="Bukti pelunasan">`;
 }
 
+async function cancelMidtransOrder(orderId, mode) {
+  const order = orders.find(item => item.id === orderId);
+  if (!order || order.payment_provider !== "MIDTRANS") return;
+  const payment = getOrderPaymentSummary(order);
+  if (order.midtrans_transaction_id || order.payment_gateway_transaction_id) {
+    msg("Pesanan tidak dapat dibatalkan manual karena sudah memiliki Transaction ID Midtrans.", "error");
+    return;
+  }
+  if (payment.isPaidStatus) {
+    msg("Pesanan sudah lunas dan tidak bisa dibatalkan.", "error");
+    return;
+  }
+  const confirmed = await confirmDialog({
+    title: "Batalkan pesanan Midtrans?",
+    message: `Pesanan ${order.invoice_no} akan dibatalkan di Itabaka karena belum memiliki Transaction ID Midtrans. Riwayat pesanan tetap disimpan dan tidak ada permintaan pembatalan ke Midtrans.`,
+    confirmText: "Ya, Batalkan Pesanan",
+    danger: true
+  });
+  if (!confirmed) return;
+  const { data, error } = await supabase.functions.invoke("cancel-midtrans-transaction", {
+    body: { order_id: order.id }
+  });
+  if (error || data?.error) {
+    let detail = data?.error || error?.message || "Terjadi kesalahan.";
+    // Supabase FunctionsHttpError stores the actual non-2xx response in context.
+    try {
+      if (error?.context && typeof error.context.json === "function") {
+        const body = await error.context.clone().json();
+        detail = body?.error || body?.message || detail;
+      }
+    } catch (_) {}
+    msg(`Gagal membatalkan pesanan: ${detail}`, "error");
+    console.error("[Itabaka] cancel-midtrans-transaction failed:", error, data);
+    return;
+  }
+  await loadOrders();
+  renderOrdersPage(mode);
+  msg(`Pesanan ${order.invoice_no} berhasil dibatalkan.`, "success");
+}
+
 async function saveInternalPaymentCheck(orderId, paymentId, mode) {
   const order = orders.find(x => x.id === orderId);
   const payment = order?.order_payments?.find(x => x.id === paymentId);
@@ -1362,13 +1539,22 @@ function renderSettingsPage() {
           <label>Warna Utama<input id="sPrimary" type="color"></label>
           <label>Warna Aksen<input id="sAccent" type="color"></label>
         </div>
+        <div class="settings-info-editors">
+          <div class="settings-info-heading"><strong>Halaman Informasi</strong><p class="muted small">Konten Tentang Kami, Terms and Conditions, FAQ, dan layanan disimpan di Supabase.</p></div>
+          <div id="contentPagesEditor" class="content-pages-grid"></div>
+        </div>
       </section>
 
       <section class="panel-card">
         <div class="panel-head"><div><h2>Media</h2><p class="muted">Upload aset website dan QRIS.</p></div></div>
         <div class="stack">
           <label>Logo<input id="sLogo" type="file" accept="image/png,image/jpeg,image/webp"></label>
-          <label>Banner<input id="sBanner" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <label>Banner Cadangan<input id="sBanner" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <p class="muted small">Banner cadangan lama tetap dipakai jika belum ada slide aktif.</p>
+          <div class="hero-slides-admin">
+            <div class="hero-slides-admin-head"><div><strong>Hero Banner Slider</strong><p class="muted small">Tambahkan beberapa gambar, atur urutan, dan pilih slide yang tampil di halaman Home.</p></div><button class="btn ghost" id="addHeroSlide" type="button">+ Tambah Slide</button></div>
+            <div id="heroSlidesEditor" class="hero-slides-editor"></div>
+          </div>
           <label>QRIS<input id="sQris" type="file" accept="image/png,image/jpeg,image/webp"></label>
           <div id="settingsPreview" class="settings-preview"></div>
         </div>
@@ -1387,7 +1573,118 @@ function renderSettingsPage() {
   $("#sPrimary").value = settings.primary_color || "#111111";
   $("#sAccent").value = settings.accent_color || "#777777";
   renderSettingsPreview();
+  renderContentPagesEditor();
+  renderHeroSlidesEditor();
   $("#settingsForm").onsubmit = saveSettings;
+}
+
+function renderContentPagesEditor() {
+  const target = $("#contentPagesEditor");
+  if (!target) return;
+  target.innerHTML = contentPages.map(item => `
+    <div class="content-page-editor" data-content-page="${escapeHtml(item.slug)}">
+      <label>${escapeHtml(item.title)}<input data-content-title value="${escapeHtml(item.title)}" maxlength="100"></label>
+      <label>Isi halaman<textarea data-content-body rows="5" maxlength="12000">${escapeHtml(item.content || "")}</textarea></label>
+      <div class="actions"><button class="btn ghost" type="button" data-save-content-page="${escapeHtml(item.slug)}">Simpan Halaman</button></div>
+    </div>`).join("");
+  target.querySelectorAll("[data-save-content-page]").forEach(button => {
+    button.addEventListener("click", () => saveContentPage(button.dataset.saveContentPage));
+  });
+}
+
+function renderHeroSlidesEditor() {
+  const target = $("#heroSlidesEditor");
+  if (!target) return;
+  target.innerHTML = heroSlides.length ? heroSlides.map((slide, index) => `
+    <article class="hero-slide-editor" data-hero-slide="${escapeHtml(slide.id)}">
+      <div class="hero-slide-thumb">${slide.image_url ? `<img src="${escapeHtml(slide.image_url)}" alt="Slide ${index + 1}">` : `<span>Belum ada gambar</span>`}</div>
+      <div class="hero-slide-fields">
+        <label>Gambar Slide<input type="file" data-slide-image accept="image/png,image/jpeg,image/webp"></label>
+        <label>Judul<input data-slide-title maxlength="120" value="${escapeHtml(slide.title || "")}" placeholder="Judul banner (opsional)"></label>
+        <label>Deskripsi<textarea data-slide-subtitle rows="2" maxlength="300" placeholder="Deskripsi singkat (opsional)">${escapeHtml(slide.subtitle || "")}</textarea></label>
+        <div class="form-grid two"><label>Teks Tombol<input data-slide-button maxlength="40" value="${escapeHtml(slide.button_text || "")}" placeholder="Contoh: Lihat Koleksi"></label><label>Link Tombol<input data-slide-url maxlength="300" value="${escapeHtml(slide.button_url || "")}" placeholder="#products"></label></div>
+        <div class="hero-slide-options"><label>Urutan<input data-slide-order type="number" min="0" step="1" value="${Number(slide.sort_order) || 0}"></label><label class="toggle-row"><input data-slide-active type="checkbox" ${slide.is_active ? "checked" : ""}> Tampilkan</label></div>
+        <div class="actions"><button class="btn primary" type="button" data-save-slide>Simpan Slide</button><button class="btn danger" type="button" data-delete-slide>Hapus</button></div>
+      </div>
+    </article>`).join("") : `<div class="empty-state">Belum ada slide. Tambahkan gambar pertama untuk mulai membuat slideshow.</div>`;
+  $("#addHeroSlide")?.addEventListener("click", addHeroSlide);
+  target.querySelectorAll("[data-save-slide]").forEach(button => button.addEventListener("click", () => saveHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
+  target.querySelectorAll("[data-delete-slide]").forEach(button => button.addEventListener("click", () => deleteHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
+}
+
+async function addHeroSlide() {
+  try {
+    const nextOrder = heroSlides.length ? Math.max(...heroSlides.map(slide => Number(slide.sort_order) || 0)) + 1 : 1;
+    const { data, error } = await supabase.from("site_hero_slides").insert({ title: "", subtitle: "", sort_order: nextOrder, is_active: false }).select("id,image_url,title,subtitle,button_text,button_url,sort_order,is_active").single();
+    if (error) throw error;
+    heroSlides.push(data);
+    renderHeroSlidesEditor();
+    msg("Slide baru ditambahkan. Upload gambar lalu simpan.", "success");
+  } catch (error) { msg("Gagal menambahkan slide: " + error.message, "error"); }
+}
+
+async function saveHeroSlide(id) {
+  const editor = document.querySelector(`[data-hero-slide="${CSS.escape(id)}"]`);
+  if (!editor) return;
+  const button = editor.querySelector("[data-save-slide]");
+  button.disabled = true;
+  try {
+    const current = heroSlides.find(slide => slide.id === id);
+    const file = editor.querySelector("[data-slide-image]").files?.[0];
+    const imageUrl = file ? await uploadAsset("site-media", "hero-slides", file) : current?.image_url || null;
+    if (!imageUrl) throw new Error("Upload gambar slide terlebih dahulu.");
+    const payload = {
+      image_url: imageUrl,
+      title: editor.querySelector("[data-slide-title]").value.trim(),
+      subtitle: editor.querySelector("[data-slide-subtitle]").value.trim(),
+      button_text: editor.querySelector("[data-slide-button]").value.trim(),
+      button_url: editor.querySelector("[data-slide-url]").value.trim(),
+      sort_order: Math.max(0, Number(editor.querySelector("[data-slide-order]").value) || 0),
+      is_active: editor.querySelector("[data-slide-active]").checked,
+      updated_at: new Date().toISOString()
+    };
+    const { error } = await supabase.from("site_hero_slides").update(payload).eq("id", id);
+    if (error) throw error;
+    heroSlides = heroSlides.map(slide => slide.id === id ? { ...slide, ...payload } : slide).sort((a,b) => a.sort_order - b.sort_order);
+    renderHeroSlidesEditor();
+    msg("Slide berhasil disimpan.", "success");
+  } catch (error) { msg("Gagal menyimpan slide: " + error.message, "error"); }
+  finally { button.disabled = false; }
+}
+
+async function deleteHeroSlide(id) {
+  const slide = heroSlides.find(item => item.id === id);
+  if (!await confirmDialog({ title: "Hapus slide?", message: "Slide ini akan dihapus dari slideshow halaman Home.", confirmText: "Hapus", danger: true })) return;
+  try {
+    const { error } = await supabase.from("site_hero_slides").delete().eq("id", id);
+    if (error) throw error;
+    heroSlides = heroSlides.filter(item => item.id !== id);
+    renderHeroSlidesEditor();
+    msg("Slide berhasil dihapus.", "success");
+  } catch (error) { msg("Gagal menghapus slide: " + error.message, "error"); }
+}
+
+async function saveContentPage(slug) {
+  const editor = document.querySelector(`[data-content-page="${CSS.escape(slug)}"]`);
+  if (!editor) return;
+  const button = editor.querySelector("[data-save-content-page]");
+  button.disabled = true;
+  try {
+    const payload = {
+      title: editor.querySelector("[data-content-title]").value.trim(),
+      content: editor.querySelector("[data-content-body]").value.trim(),
+      updated_at: new Date().toISOString()
+    };
+    if (!payload.title) throw new Error("Judul halaman wajib diisi.");
+    const { error } = await supabase.from("site_pages").update(payload).eq("slug", slug);
+    if (error) throw error;
+    contentPages = contentPages.map(item => item.slug === slug ? { ...item, ...payload } : item);
+    msg("Konten halaman berhasil disimpan.", "success");
+  } catch (error) {
+    msg("Gagal menyimpan halaman: " + error.message, "error");
+  } finally {
+    button.disabled = false;
+  }
 }
 
 function renderSettingsPreview() {
@@ -1633,7 +1930,10 @@ if (panelHeading) {
 
 
 async function renderPage() {
-  if (page === "apparelTypes") {
+  if (page === "analytics") {
+    await Promise.all([loadProducts(), loadOrders(), loadSettings(), loadAnalyticsEvents()]);
+    renderAnalyticsPage();
+  } else if (page === "apparelTypes") {
     await Promise.all([loadProducts(), loadOrders(), loadApparelTypes()]);
     renderApparelTypesPage();
   } else if (page === "products") {
@@ -1650,7 +1950,7 @@ async function renderPage() {
     await Promise.all([loadOrders(),loadSettings(),loadApparelTypes()]);
     renderOrdersPage("apparel");
   } else {
-    await loadSettings();
+    await Promise.all([loadSettings(), loadContentPages(), loadHeroSlides()]);
     renderSettingsPage();
   }
 }

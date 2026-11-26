@@ -521,6 +521,24 @@ function ensureMidtransCheckoutStyles() {
     .itabaka-midtrans-status.success{background:#edf8f0;color:#176534}
     .itabaka-midtrans-card .muted{font-size:13px}
     @media(max-width:520px){.itabaka-midtrans-card{padding:20px;border-radius:16px}.itabaka-midtrans-card h2{font-size:20px}}
+    .itabaka-invoice-preparing-backdrop{position:fixed;inset:0;z-index:10020;display:grid;place-items:center;padding:20px;background:rgba(14,16,21,.72);backdrop-filter:blur(7px);animation:itabakaInvoiceFadeIn .35s ease both}
+    .itabaka-invoice-preparing-card{width:min(440px,100%);padding:34px 28px 30px;border:1px solid rgba(255,255,255,.72);border-radius:22px;background:#fff;text-align:center;box-shadow:0 28px 90px rgba(0,0,0,.3);color:#17191e;animation:itabakaInvoiceCardIn .45s cubic-bezier(.2,.8,.2,1) both}
+    .itabaka-invoice-document-icon{width:66px;height:66px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;background:#f1f2f4;color:#242832}
+    .itabaka-invoice-document-icon svg{width:34px;height:34px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+    .itabaka-invoice-preparing-eyebrow{margin:0 0 8px!important;color:#777d87!important;font-size:10px!important;font-weight:800;letter-spacing:.19em}
+    .itabaka-invoice-preparing-card h2{margin:0 0 10px;font-size:clamp(19px,4vw,23px);letter-spacing:.045em;line-height:1.2}
+    .itabaka-invoice-preparing-card>p:not(.itabaka-invoice-preparing-eyebrow){margin:0 auto 22px;max-width:330px;color:#626873;font-size:13px;line-height:1.65}
+    .itabaka-invoice-progress{height:5px;overflow:hidden;border-radius:99px;background:#e9eaed}
+    .itabaka-invoice-progress span{display:block;width:38%;height:100%;border-radius:99px;background:#252a33;animation:itabakaInvoiceProgress 1.65s ease-in-out infinite}
+    .itabaka-invoice-loading{display:flex;align-items:center;justify-content:center;gap:9px;margin-top:15px;color:#343943;font-size:12px;font-weight:700;letter-spacing:.025em}
+    .itabaka-invoice-loading i{width:13px;height:13px;border:2px solid #d7d9de;border-top-color:#272c35;border-radius:50%;animation:itabakaInvoiceSpin .7s linear infinite}
+    .itabaka-invoice-preparing-card small{display:block;margin-top:18px;color:#9297a0;font-size:10px;line-height:1.5}
+    @keyframes itabakaInvoiceFadeIn{from{opacity:0}to{opacity:1}}
+    @keyframes itabakaInvoiceCardIn{from{opacity:0;transform:translateY(14px) scale(.98)}to{opacity:1;transform:translateY(0) scale(1)}}
+    @keyframes itabakaInvoiceProgress{0%{transform:translateX(-110%)}100%{transform:translateX(280%)}}
+    @keyframes itabakaInvoiceSpin{to{transform:rotate(360deg)}}
+    @media(prefers-reduced-motion:reduce){.itabaka-invoice-preparing-backdrop,.itabaka-invoice-preparing-card,.itabaka-invoice-progress span,.itabaka-invoice-loading i{animation:none!important}}
+    @media(max-width:520px){.itabaka-invoice-preparing-card{padding:30px 22px 26px;border-radius:18px}}
   `;
   document.head.append(style);
 }
@@ -537,8 +555,35 @@ function isVerifiedMidtransOrder(order) {
     || status === "CAPTURE";
 }
 
-function redirectToPaidInvoice() {
-  if (!pendingMidtransPayload?.order) return;
+let invoiceRedirectInProgress = false;
+
+async function redirectToPaidInvoice() {
+  if (!pendingMidtransPayload?.order || invoiceRedirectInProgress) return;
+  invoiceRedirectInProgress = true;
+
+  // Give the closed payment window a brief moment before showing invoice preparation.
+  await new Promise(resolve => window.setTimeout(resolve, 850));
+
+  const root = document.getElementById("itabakaInvoicePreparingRoot") || document.createElement("div");
+  root.id = "itabakaInvoicePreparingRoot";
+  root.innerHTML = `
+    <div class="itabaka-invoice-preparing-backdrop" role="status" aria-live="polite">
+      <section class="itabaka-invoice-preparing-card">
+        <div class="itabaka-invoice-document-icon" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none"><path d="M14 5.5h14l8 8V40a2.5 2.5 0 0 1-2.5 2.5h-19A2.5 2.5 0 0 1 12 40V8a2.5 2.5 0 0 1 2-2.5Z"/><path d="M28 6v9h8M18 24h12M18 30h12M18 36h8"/></svg>
+        </div>
+        <p class="itabaka-invoice-preparing-eyebrow">PAYMENT CONFIRMED</p>
+        <h2>PREPARING YOUR INVOICE</h2>
+        <p>Pembayaran berhasil dikonfirmasi. Kami sedang menyiapkan invoice pesanan kamu.</p>
+        <div class="itabaka-invoice-progress"><span></span></div>
+        <div class="itabaka-invoice-loading"><i></i> Preparing invoice...</div>
+        <small>Mohon tunggu sebentar dan jangan tutup halaman ini.</small>
+      </section>
+    </div>`;
+  document.body.append(root);
+
+  // Keep the preparation state visible briefly before opening the invoice page.
+  await new Promise(resolve => window.setTimeout(resolve, 1900));
   writeSession("itabaka_last_order_v1", pendingMidtransPayload);
   sessionStorage.removeItem(MIDTRANS_PENDING_KEY);
   sessionStorage.removeItem("itabaka_invoice_warning_v1");

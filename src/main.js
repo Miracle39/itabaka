@@ -7,6 +7,11 @@ const CART_KEY = "itabaka_cart_v2";
 const SETTINGS_KEY = "itabaka_settings_v1";
 
 let products = [];
+let sitePages = [];
+let heroSlides = [];
+let heroSlideIndex = 0;
+let heroSlideTimer = null;
+let activeCategory = "ALL";
 let cart = readCart();
 let settings = {
   site_name: "Itabaka",
@@ -19,12 +24,24 @@ let settings = {
   bca_account_number: "",
   dp_percentage: 50,
   full_payment_enabled: true,
-  midtrans_enabled: false
+  midtrans_enabled: false,
+  primary_color: "#111111",
+  accent_color: "#777777"
 };
 let floatingNoticeTimer = null;
+let searchTrackingTimer = null;
 
 const $ = id => document.getElementById(id);
-const isApparel = p => p?.category === "APPAREL" || p?.category === "TSHIRT" || p?.category === "JACKET";
+const normalizedCategory = value => String(value || "OTHER").trim().toUpperCase();
+const apparelTypeOf = product => {
+  const category = normalizedCategory(product?.category);
+  const type = String(product?.apparel_type || "").trim().toUpperCase();
+  if (type && type !== "APPAREL") return type;
+  if (["TSHIRT", "JACKET", "HOODIE"].includes(category)) return category;
+  return category === "APPAREL" ? "APPAREL" : null;
+};
+const isApparel = product => Boolean(apparelTypeOf(product));
+const apparelTypeLabel = type => ({ APPAREL: "Apparel", TSHIRT: "Tshirt", JACKET: "Jacket", HOODIE: "Hoodie" }[type] || (type ? type.charAt(0) + type.slice(1).toLowerCase() : "Apparel"));
 const cartTotal = () => cart.reduce((sum, item) => sum + Number(item.price) * item.qty, 0);
 
 function readCart() {
@@ -66,11 +83,11 @@ function applySettings() {
   const siteTitle = $("siteTitle");
   const heroTitle = $("heroTitle");
   const heroDescription = $("heroDescription");
-  const hero = $("hero");
+  const hero = $("home");
 
   if (siteName) {
     siteName.innerHTML = settings.logo_url
-      ? `<img src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.site_name || "Itabaka")}" style="height:38px;max-width:180px;object-fit:contain">`
+      ? `<img class="site-logo-image" src="${escapeHtml(settings.logo_url)}" alt="${escapeHtml(settings.site_name || "Itabaka")}">`
       : escapeHtml(settings.site_name || "Itabaka");
   }
   if (siteTitle) siteTitle.textContent = settings.site_title || "Pre-Order";
@@ -88,7 +105,7 @@ function applySettings() {
 async function loadSettings() {
   const { data, error } = await supabase
     .from("site_settings")
-    .select("site_name,site_title,site_description,logo_url,banner_url,qris_image_url,bca_account_name,bca_account_number,dp_percentage,full_payment_enabled,midtrans_enabled")
+    .select("site_name,site_title,site_description,logo_url,banner_url,qris_image_url,bca_account_name,bca_account_number,dp_percentage,full_payment_enabled,midtrans_enabled,primary_color,accent_color")
     .eq("id", 1)
     .maybeSingle();
 
@@ -99,10 +116,76 @@ async function loadSettings() {
   }
 }
 
+async function loadHeroSlides() {
+  const { data, error } = await supabase.from("site_hero_slides")
+    .select("id,image_url,title,subtitle,button_text,button_url,sort_order,is_active")
+    .eq("is_active", true).order("sort_order").order("created_at");
+  if (error) {
+    console.warn("Hero slider belum tersedia:", error.message);
+    heroSlides = [];
+  } else heroSlides = data || [];
+  renderHeroSlider();
+}
+
+function renderHeroSlider() {
+  const hero = $("home");
+  if (!hero) return;
+  if (heroSlideTimer) clearInterval(heroSlideTimer);
+  const content = hero.querySelector(".hero-store-content");
+  const index = hero.querySelector(".hero-store-index");
+  const layers = [...hero.querySelectorAll(".hero-store-bg")];
+  const setBackground = (url) => {
+    if (!layers.length) {
+      hero.style.backgroundImage = `linear-gradient(90deg,rgba(0,0,0,.68),rgba(0,0,0,.16)),url("${String(url).replaceAll('"','%22')}")`;
+      hero.style.backgroundSize = "cover";
+      hero.style.backgroundPosition = "center";
+      return;
+    }
+    const current = layers.findIndex(layer => layer.classList.contains("is-visible"));
+    const next = current === 0 ? 1 : 0;
+    const target = layers[next];
+    target.style.backgroundImage = `linear-gradient(90deg,rgba(0,0,0,.68),rgba(0,0,0,.16)),url("${String(url).replaceAll('"','%22')}")`;
+    target.classList.add("is-visible");
+    if (current >= 0) layers[current].classList.remove("is-visible");
+  };
+  if (!heroSlides.length) {
+    if (settings.banner_url) setBackground(settings.banner_url);
+    if (index) index.innerHTML = `<span>01</span><span>COLLECTION</span>`;
+    return;
+  }
+  const show = (nextIndex) => {
+    heroSlideIndex = (nextIndex + heroSlides.length) % heroSlides.length;
+    const slide = heroSlides[heroSlideIndex];
+    setBackground(slide.image_url);
+    if (content) {
+      const title = content.querySelector("h1");
+      const description = content.querySelector(".muted");
+      const button = content.querySelector(".hero-button");
+      if (title) title.textContent = slide.title || settings.site_title || "Merchandise untuk setiap cerita.";
+      if (description) description.textContent = slide.subtitle || settings.site_description || "Temukan koleksi pilihan dari Itabaka.";
+      if (button) {
+        button.textContent = slide.button_text || "Explore Products ↗";
+        button.href = slide.button_url || "#products";
+        button.classList.toggle("hidden", !slide.button_text && !slide.button_url);
+      }
+      content.classList.remove("hero-slide-content-change");
+      void content.offsetWidth;
+      content.classList.add("hero-slide-content-change");
+    }
+    if (index) index.innerHTML = `<span>${String(heroSlideIndex + 1).padStart(2,"0")}</span><span>${String(heroSlides.length).padStart(2,"0")} COLLECTION</span>`;
+  };
+  // First render starts from a clean state; subsequent changes crossfade between two layers.
+  if (!layers.some(layer => layer.classList.contains("is-visible"))) {
+    layers.forEach(layer => { layer.classList.remove("is-visible"); layer.style.backgroundImage = "none"; });
+  }
+  show(0);
+  if (heroSlides.length > 1) heroSlideTimer = setInterval(() => show(heroSlideIndex + 1), 6000);
+}
+
 async function loadProducts() {
   const { data, error } = await supabase
     .from("products")
-    .select("id,code,name,description,price,image_url,stock,category,available_sizes")
+    .select("id,code,name,description,price,image_url,stock,category,apparel_type,available_sizes,featured,created_at")
     .eq("active", true)
     .order("sort_order")
     .order("name");
@@ -113,7 +196,108 @@ async function loadProducts() {
   }
 
   products = data || [];
+  renderHomeSections();
   renderProducts();
+}
+
+async function loadSitePages() {
+  const { data, error } = await supabase.from("site_pages")
+    .select("slug,title,content,sort_order")
+    .eq("active", true).order("sort_order");
+  if (error) {
+    console.warn("Halaman informasi belum tersedia:", error.message);
+    sitePages = [];
+  } else sitePages = data || [];
+  renderSitePages();
+}
+
+function renderRoute() {
+  const hash = decodeURIComponent(location.hash.replace(/^#/, ""));
+  const infoId = hash.startsWith("page-") ? hash : null;
+  const route = infoId ? "info" : (hash === "products" ? "products" : "home");
+  document.querySelectorAll("main > [data-route]").forEach(section => {
+    const show = section.dataset.route === route && (route !== "info" || section.id === infoId);
+    section.classList.toggle("route-hidden", !show);
+  });
+  document.querySelectorAll("#informationPages .route-info-page").forEach(section => {
+    section.classList.toggle("route-hidden", !(route === "info" && section.id === infoId));
+  });
+  if (route === "products") window.scrollTo({ top: 0, behavior: "auto" });
+  else window.scrollTo({ top: 0, behavior: "auto" });
+  refreshRevealObserver();
+}
+
+let revealObserver;
+function refreshRevealObserver() {
+  if (revealObserver) revealObserver.disconnect();
+  if (!("IntersectionObserver" in window)) return;
+  revealObserver = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      entry.target.classList.toggle("is-in-view", entry.isIntersecting);
+    });
+  }, { threshold: 0.12, rootMargin: "-4% 0px -4% 0px" });
+  document.querySelectorAll("[data-reveal], .home-section, .info-page-section, .service-promo").forEach(el => {
+    if (!el.classList.contains("route-hidden")) revealObserver.observe(el);
+  });
+}
+
+function productCategoryEntries() {
+  const entries = new Map();
+  for (const product of products) {
+    const raw = normalizedCategory(product.category);
+    const apparelType = apparelTypeOf(product);
+    if (apparelType) {
+      const key = `APPAREL:${apparelType}`;
+      if (!entries.has(key)) entries.set(key, { key, label: apparelTypeLabel(apparelType), count: 0 });
+      entries.get(key).count += 1;
+    } else {
+      const label = raw === "MERCHANDISE" ? "Merchandise" : apparelTypeLabel(raw);
+      const key = `CATEGORY:${raw}`;
+      if (!entries.has(key)) entries.set(key, { key, label, count: 0 });
+      entries.get(key).count += 1;
+    }
+  }
+  return [...entries.values()];
+}
+
+function renderHomeSections() {
+  const featured = products.filter(p => p.featured).slice(0, 6);
+  const newest = [...products].sort((a,b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)).slice(0, 12);
+  const categories = productCategoryEntries();
+  const featuredSection = $("featuredSection");
+  if (featuredSection) {
+    featuredSection.classList.toggle("hidden", featured.length === 0);
+    $("featuredGrid").innerHTML = featured.map(productCard).join("");
+  }
+  if ($("newArrivalsTrack")) $("newArrivalsTrack").innerHTML = newest.map(productCard).join("");
+  if ($("homeCategories")) {
+    $("homeCategories").innerHTML = categories.map((item, index) => {
+      const list = products.filter(product => {
+        const raw = String(product.category || "OTHER").toUpperCase();
+        const label = (raw === "APPAREL" || raw === "TSHIRT" || raw === "JACKET")
+          ? (product.apparel_type || (raw === "APPAREL" ? "Apparel" : raw)) : (raw === "MERCHANDISE" ? "Merchandise" : raw);
+        const key = (raw === "APPAREL" || raw === "TSHIRT" || raw === "JACKET") ? `APPAREL:${label}` : `CATEGORY:${raw}`;
+        return key === item.key;
+      });
+      return `<section class="category-showcase" data-reveal>
+        <div class="section-head"><div><p class="eyebrow">EXPLORE COLLECTION</p><h3>${escapeHtml(item.label)}</h3><small class="muted">${list.length} produk</small></div>
+        <div class="carousel-controls"><button type="button" class="secondary carousel-arrow" data-slide="prev" data-target="category-track-${index}" aria-label="Produk sebelumnya">←</button><button type="button" class="secondary carousel-arrow" data-slide="next" data-target="category-track-${index}" aria-label="Produk berikutnya">→</button><a class="text-link" href="#products" data-category-link="${escapeHtml(item.key)}">Lihat Semua ↗</a></div></div>
+        <div class="product-carousel-track" id="category-track-${index}">${list.map(productCard).join("")}</div>
+      </section>`;
+    }).join("");
+  }
+  refreshRevealObserver();
+}
+
+function renderSitePages() {
+  const host = $("informationPages");
+  if (!host) return;
+  host.innerHTML = sitePages.map(page => `
+    <section class="info-page-section container route-info-page" data-route="info" id="page-${escapeHtml(page.slug)}">
+      <p class="eyebrow">ITABAKA INFORMATION</p>
+      <h2>${escapeHtml(page.title)}</h2>
+      <div class="info-page-content">${escapeHtml(page.content || "Informasi akan segera hadir.").replace(/\n/g, "<br>")}</div>
+    </section>`).join("");
 }
 
 function productCard(product) {
@@ -121,7 +305,7 @@ function productCard(product) {
   const noApparelSizes = isApparel(product) && !(product.available_sizes || []).length;
 
   return `
-    <article class="product-card">
+    <article class="product-card" data-product-id="${escapeHtml(product.id)}">
       <div class="product-image">
         ${product.image_url ? `<img src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)}">` : "IMAGE"}
       </div>
@@ -151,35 +335,39 @@ function renderProducts() {
   const merchandiseGrid = $("merchandiseGrid");
   const apparelGrid = $("apparelGrid");
   const query = ($("productSearch")?.value || "").trim().toLocaleLowerCase("id");
-
   const matches = products.filter(product => {
-    const searchable = [product.name, product.description, product.code, product.category]
+    const searchable = [product.name, product.description, product.code, product.category, product.apparel_type]
       .filter(Boolean).join(" ").toLocaleLowerCase("id");
-    return searchable.includes(query);
+    let categoryMatch = activeCategory === "ALL";
+    if (!categoryMatch && activeCategory.startsWith("APPAREL:")) {
+      const selectedType = activeCategory.slice("APPAREL:".length);
+      categoryMatch = isApparel(product) && apparelTypeOf(product) === selectedType;
+    } else if (!categoryMatch && activeCategory.startsWith("CATEGORY:")) {
+      const selectedCategory = activeCategory.slice("CATEGORY:".length);
+      categoryMatch = !isApparel(product) && normalizedCategory(product.category) === selectedCategory;
+    }
+    return searchable.includes(query) && categoryMatch;
   });
-
   const merchandise = matches.filter(product => !isApparel(product));
   const apparel = matches.filter(product => isApparel(product));
-
-  merchandiseGrid.innerHTML = merchandise.map(productCard).join("");
-  apparelGrid.innerHTML = apparel.map(productCard).join("");
-
-  $("merchandiseSection").classList.toggle("hidden", merchandise.length === 0);
-  $("apparelSection").classList.toggle("hidden", apparel.length === 0);
-  $("noProductResults").classList.toggle("hidden", matches.length > 0);
-  $("noProductResults").textContent = query
+  if (merchandiseGrid) merchandiseGrid.innerHTML = merchandise.map(productCard).join("");
+  if (apparelGrid) apparelGrid.innerHTML = apparel.map(productCard).join("");
+  $("merchandiseSection")?.classList.toggle("hidden", merchandise.length === 0);
+  $("apparelSection")?.classList.toggle("hidden", apparel.length === 0);
+  $("noProductResults")?.classList.toggle("hidden", matches.length > 0);
+  if ($("noProductResults")) $("noProductResults").textContent = query
     ? `Produk dengan kata kunci "${$("productSearch").value.trim()}" tidak ditemukan.`
-    : "Belum ada produk aktif.";
-
-  document.querySelectorAll("[data-add]").forEach(button => {
-    button.addEventListener("click", () => {
-      const product = products.find(item => item.id === button.dataset.add);
-      const size = isApparel(product)
-        ? document.querySelector(`[data-size="${product.id}"]`)?.value || null
-        : null;
-      addToCart(product, size);
-    });
-  });
+    : "Belum ada produk pada kategori ini.";
+  const filterHost = $("categoryFilters");
+  if (filterHost) {
+    const categories = productCategoryEntries();
+    filterHost.innerHTML = `<button type="button" class="category-chip ${activeCategory === "ALL" ? "active" : ""}" data-category="ALL">Semua Produk</button>` +
+      categories.map(item => `<button type="button" class="category-chip ${activeCategory === item.key ? "active" : ""}" data-category="${escapeHtml(item.key)}">${escapeHtml(item.label)}</button>`).join("");
+    filterHost.querySelectorAll("[data-category]").forEach(button => button.addEventListener("click", () => {
+      activeCategory = button.dataset.category;
+      renderProducts();
+    }));
+  }
 }
 
 function addToCart(product, size = null) {
@@ -304,66 +492,154 @@ function goToCheckout() {
 app.innerHTML = `
 <header class="topbar">
   <div class="brand-wrap">
-    <div class="brand" id="siteName">ITABAKA</div>
-    <div class="muted" id="siteTitle">Pre-Order CF24</div>
+    <button class="brand-menu-button" id="menuToggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false" title="Buka menu navigasi">
+      <span class="brand-menu-logo" aria-hidden="true"><span class="brand" id="siteName">ITABAKA</span></span>
+      <span class="brand-menu-caption"><span class="muted brand-subtitle" id="siteTitle">Pre-Order CF24</span></span>
+    </button>
   </div>
   <div class="catalog-header-actions"><button class="secondary cart-trigger" id="cartButton" type="button">Keranjang <span id="cartCount">0</span></button></div>
 </header>
-
-<main>
-  <section class="hero" id="hero">
-    <h1 id="heroTitle">Pesan merchandise Itabaka.</h1>
-    <p class="muted" id="heroDescription">Pilih produk, masukkan ke keranjang, lalu checkout saat sudah siap.</p>
-  </section>
-  <div class="hero-cta-row">
-    <a class="primary hero-button" href="#products">Lihat Produk</a>
-  </div>
-
-  <section class="section container" id="products">
-    <div class="section-head">
-      <div><p class="eyebrow">CATALOG</p><h2>Produk</h2></div>
+<div class="nav-drawer-backdrop hidden" id="navBackdrop"></div>
+<aside class="nav-drawer" id="navDrawer" aria-hidden="true" aria-label="Menu navigasi">
+  <div class="nav-drawer-head"><strong>MENU</strong><button class="icon-button" id="menuClose" type="button" aria-label="Tutup menu">×</button></div>
+  <nav class="nav-drawer-links">
+    <a href="#home" data-nav-close>Home</a>
+    <div class="nav-products-group">
+      <div class="nav-products-heading"><a href="#products" data-nav-close>Products</a><button class="nav-products-toggle" id="drawerProductsToggle" type="button" aria-label="Tampilkan kategori produk" aria-expanded="false"><span aria-hidden="true">⌄</span></button></div>
+      <div id="drawerCategories" class="nav-subcategories" hidden></div>
     </div>
+    <a href="#page-about-us" data-nav-close>Tentang Kami</a>
+    <a href="#page-terms-and-conditions" data-nav-close>Terms and Conditions</a>
+    <a href="#page-itasha-faqs" data-nav-close>Itasha FAQs</a>
+    <a href="#page-itazaki-akane-info" data-nav-close>Itazaki Akane Info</a>
+    <a href="#page-design-print-and-wrap-services" data-nav-close>Design, Print and Wrap Services</a>
+  </nav>
+  <p class="nav-drawer-foot">Circle Itabaka · Official Store</p>
+</aside>
+<main>
+  <section class="hero hero-store route-home" id="home" data-route="home" data-reveal>
+    <div class="hero-store-bg is-visible" aria-hidden="true"></div><div class="hero-store-bg" aria-hidden="true"></div>
+    <div class="hero-store-content"><p class="eyebrow">CIRCLE ITABAKA OFFICIAL STORE</p>
+      <h1 id="heroTitle">Merchandise untuk setiap cerita.</h1>
+      <p class="muted" id="heroDescription">Temukan koleksi dan merchandise pilihan dari Itabaka.</p>
+      <a class="primary hero-button" href="#products">Explore Products <span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="hero-store-index"><span>01</span><span>COLLECTION</span></div>
+  </section>
+  <section class="section container home-section route-home" id="featuredSection" data-route="home">
+    <div class="section-head"><div><p class="eyebrow">CURATED FOR YOU</p><h2>Featured Products</h2></div><a class="text-link" href="#products">View all ↗</a></div>
+    <div id="featuredGrid" class="grid home-product-grid"></div>
+  </section>
+  <section class="section container home-section route-home arrivals-section" data-route="home" data-reveal>
+    <div class="section-head"><div><p class="eyebrow">FRESH FROM ITABAKA</p><h2>New Arrivals</h2></div><div class="carousel-controls"><button type="button" class="secondary carousel-arrow" data-slide="prev" data-target="newArrivalsTrack" aria-label="Produk sebelumnya">←</button><button type="button" class="secondary carousel-arrow" data-slide="next" data-target="newArrivalsTrack" aria-label="Produk berikutnya">→</button><a class="text-link" href="#products">Explore all ↗</a></div></div>
+    <div id="newArrivalsTrack" class="product-carousel-track arrivals-track"></div>
+  </section>
+  <section class="section container home-section route-home categories-section" data-route="home" data-reveal>
+    <div class="section-head"><div><p class="eyebrow">FIND YOUR FAVORITE</p><h2>Explore Categories</h2></div></div>
+    <div id="homeCategories" class="category-showcases"></div>
+  </section>
+  <section class="section container route-products" id="products" data-route="products">
+    <div class="section-head"><div><p class="eyebrow">THE COLLECTION</p><h2>Products</h2><p class="muted">Jelajahi semua koleksi Itabaka.</p></div></div>
     <div id="notice"></div>
-    <label class="product-search-wrap" for="productSearch">
-      <span>Cari Produk</span>
-      <input id="productSearch" class="product-search" type="search"
-        placeholder="Cari nama produk, deskripsi, atau kode..." autocomplete="off">
+    <label class="product-search-wrap" for="productSearch"><span>Cari Produk</span>
+      <input id="productSearch" class="product-search" type="search" placeholder="Cari nama produk, deskripsi, atau kode..." autocomplete="off">
     </label>
-
-    <section class="catalog-group" id="merchandiseSection">
-      <h3 class="catalog-group-title">Merchandise</h3>
-      <div id="merchandiseGrid" class="grid"></div>
-    </section>
-
-    <section class="catalog-group" id="apparelSection">
-      <h3 class="catalog-group-title">Apparel</h3>
-      <div id="apparelGrid" class="grid"></div>
-    </section>
+    <div id="categoryFilters" class="category-filters"></div>
+    <section class="catalog-group" id="merchandiseSection"><h3 class="catalog-group-title">Merchandise</h3><div id="merchandiseGrid" class="grid"></div></section>
+    <section class="catalog-group" id="apparelSection"><h3 class="catalog-group-title">Apparel</h3><div id="apparelGrid" class="grid"></div></section>
     <div id="noProductResults" class="card form-card hidden"></div>
   </section>
+  <section class="service-promo container route-home" data-route="home" data-reveal>
+    <div><p class="eyebrow">BEYOND MERCHANDISE</p><h2>Design, Print & Wrap Services</h2><p>Wujudkan ide visualmu bersama layanan kreatif Itabaka.</p></div>
+    <a class="secondary" href="#page-design-print-and-wrap-services">Discover Services ↗</a>
+  </section>
+  <section class="section container route-home about-home" data-route="home" data-reveal><p class="eyebrow">CIRCLE ITABAKA</p><h2>About Itabaka</h2><p>Kenali Circle Itabaka dan cerita di balik setiap koleksi kami.</p><a class="text-link" href="#page-about-us">Discover Our Story ↗</a></section>
+  <div id="informationPages" class="route-information"></div>
 </main>
-
 <div id="floatingNotice" class="floating-notice" role="status" aria-live="polite"></div>
-
 <div class="modal hidden" id="cartModal" aria-hidden="true">
   <div class="modal-backdrop" data-close-cart="true"></div>
   <div class="cart-modal-card" role="dialog" aria-modal="true" aria-labelledby="cartTitle">
-    <div class="modal-header">
-      <div><p class="eyebrow">CART</p><h2 id="cartTitle">Keranjang</h2></div>
-      <button class="icon-button" id="closeCart" type="button" aria-label="Tutup">×</button>
-    </div>
-    <div id="cartItems" class="cart-items"></div>
-    <div class="cart-total"><span>Total</span><strong id="cartTotal">Rp0</strong></div>
-    <div class="cart-actions">
-      <button class="secondary" id="continueShopping" type="button">Lanjut Belanja</button>
-      <button class="primary" id="checkoutButton" type="button">Checkout →</button>
-    </div>
+    <div class="modal-header"><div><p class="eyebrow">CART</p><h2 id="cartTitle">Keranjang</h2></div><button class="icon-button" id="closeCart" type="button" aria-label="Tutup">×</button></div>
+    <div id="cartItems" class="cart-items"></div><div class="cart-total"><span>Total</span><strong id="cartTotal">Rp0</strong></div>
+    <div class="cart-actions"><button class="secondary" id="continueShopping" type="button">Lanjut Belanja</button><button class="primary" id="checkoutButton" type="button">Checkout →</button></div>
   </div>
 </div>
 <footer class="footer">Itabaka Devs Team · ©2026</footer>
 `;
 
-$("productSearch").addEventListener("input", renderProducts);
+$("productSearch").addEventListener("input", () => {
+  renderProducts();
+  window.clearTimeout(searchTrackingTimer);
+  const term = $("productSearch").value.trim();
+  if (term.length >= 2) searchTrackingTimer = window.setTimeout(async () => {
+    await supabase.from("product_search_events").insert({ search_term: term.slice(0, 120) });
+  }, 650);
+});
+document.addEventListener("click", async event => {
+  const addButton = event.target.closest("[data-add]");
+  if (addButton) {
+    const product = products.find(item => item.id === addButton.dataset.add);
+    const size = isApparel(product)
+      ? document.querySelector(`[data-size="${product.id}"]`)?.value || null
+      : null;
+    addToCart(product, size);
+  }
+  const card = event.target.closest(".product-card[data-product-id]");
+  if (card && !event.target.closest("select,button,input,a")) {
+    await supabase.from("product_view_events").insert({ product_id: card.dataset.productId, search_term: ($("productSearch")?.value || "").trim().slice(0, 120) || null });
+  }
+});
+const openMenu = () => {
+  $("navDrawer").classList.add("is-open");
+  $("navBackdrop").classList.remove("hidden");
+  $("menuToggle").setAttribute("aria-expanded", "true");
+  $("navDrawer").setAttribute("aria-hidden", "false");
+  document.body.classList.add("nav-open");
+};
+const closeMenu = () => {
+  $("navDrawer").classList.remove("is-open");
+  $("navBackdrop").classList.add("hidden");
+  $("menuToggle").setAttribute("aria-expanded", "false");
+  $("navDrawer").setAttribute("aria-hidden", "true");
+  document.body.classList.remove("nav-open");
+};
+$("menuToggle").addEventListener("click", openMenu);
+$("menuClose").addEventListener("click", closeMenu);
+$("navBackdrop").addEventListener("click", closeMenu);
+document.querySelectorAll("[data-nav-close]").forEach(link => link.addEventListener("click", closeMenu));
+window.addEventListener("hashchange", renderRoute);
+$("homeCategories").addEventListener("click", event => {
+  const link = event.target.closest("[data-category-link]");
+  if (!link) return;
+  activeCategory = link.dataset.categoryLink;
+  renderProducts();
+  window.location.hash = "products";
+});
+document.addEventListener("click", event => {
+  const arrow = event.target.closest("[data-slide][data-target]");
+  if (!arrow) return;
+  const track = $(arrow.dataset.target);
+  if (!track) return;
+  const card = track.querySelector(".product-card");
+  const step = card ? card.getBoundingClientRect().width + 14 : track.clientWidth * .8;
+  track.scrollBy({ left: (arrow.dataset.slide === "next" ? 1 : -1) * step, behavior: "smooth" });
+});
+$("drawerProductsToggle").addEventListener("click", () => {
+  const categories = $("drawerCategories");
+  const toggle = $("drawerProductsToggle");
+  const expanded = toggle.getAttribute("aria-expanded") === "true";
+  toggle.setAttribute("aria-expanded", String(!expanded));
+  toggle.setAttribute("aria-label", expanded ? "Tampilkan kategori produk" : "Sembunyikan kategori produk");
+  categories.hidden = expanded;
+});
+$("drawerCategories").addEventListener("click", event => {
+  const button = event.target.closest("[data-drawer-category]");
+  if (!button) return;
+  activeCategory = button.dataset.drawerCategory;
+  renderProducts(); closeMenu();
+  window.location.hash = "products";
+});
 $("cartButton").addEventListener("click", openCart);
 $("closeCart").addEventListener("click", closeCart);
 $("continueShopping").addEventListener("click", closeCart);
@@ -376,10 +652,16 @@ $("cartModal").querySelector(".cart-modal-card")?.addEventListener("animationend
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && !$("cartModal").classList.contains("hidden")) closeCart();
+  if (event.key === "Escape" && $("navDrawer").classList.contains("is-open")) closeMenu();
 });
 
-await Promise.all([loadSettings(), loadProducts()]);
+await Promise.all([loadSettings(), loadProducts(), loadSitePages(), loadHeroSlides()]);
+renderHeroSlider();
+renderRoute();
+refreshRevealObserver();
 renderCart();
+const drawerCategories = $("drawerCategories");
+if (drawerCategories) drawerCategories.innerHTML = productCategoryEntries().map(item => `<button type="button" data-drawer-category="${escapeHtml(item.key)}">${escapeHtml(item.label)}</button>`).join("");
 
 // Keep the customer navigation comfortable on narrow screens.
 const headerStyle = document.createElement("style");

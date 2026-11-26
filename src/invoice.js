@@ -82,7 +82,8 @@ function paymentStatusText(order) {
     const status = String(order.payment_gateway_status || "PENDING").toUpperCase();
     if (order.payment_status === "LUNAS" || order.customer_payment_status === "LUNAS" || ["SETTLEMENT", "CAPTURE"].includes(status)) return "LUNAS";
     if (["EXPIRE", "EXPIRED"].includes(status)) return "KEDALUWARSA";
-    if (["CANCEL", "CANCELLED", "DENY", "FAILURE", "FAILED"].includes(status)) return "PEMBAYARAN GAGAL";
+    if (["CANCEL", "CANCELLED"].includes(status)) return "DIBATALKAN";
+    if (["DENY", "FAILURE", "FAILED"].includes(status)) return "PEMBAYARAN GAGAL";
     return "MENUNGGU PEMBAYARAN";
   }
   // Status invoice manual mengikuti laporan customer, terpisah dari verifikasi internal.
@@ -260,6 +261,7 @@ function renderInvoice({ order, items }, settings) {
   // for that check before showing the planned amount on the customer invoice.
   const isMidtransOrder = order.payment_provider === "MIDTRANS";
   const isCustomerPaid = paymentStatusText(order) === "LUNAS";
+  const isOrderCancelled = paymentStatusText(order) === "DIBATALKAN";
   const paidAmount = isMidtransOrder ? (isCustomerPaid ? totalAmount : 0) : (isCustomerPaid ? totalAmount : paymentDue);
   const remainingAmount = isMidtransOrder
     ? (isCustomerPaid ? 0 : totalAmount)
@@ -299,6 +301,7 @@ function renderInvoice({ order, items }, settings) {
       .invoice-meta-row span:first-child{color:#7d7d7d}
       .invoice-status{display:inline-flex;margin-top:10px;padding:7px 12px;border-radius:999px;background:#f7efd8;border:1px solid #e9d79d;color:#5c490e;font-size:10px;font-weight:900;letter-spacing:.05em}
       .invoice-status.is-paid{background:#eaf7ed;border-color:#c8e5ce;color:#236132}
+      .invoice-status.is-cancelled{background:#f1f1f2;border-color:#d9dadd;color:#555960}
       .invoice-divider{height:1px;background:#e7e7e7;margin:24px 0}
       .invoice-info-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
       .invoice-info-card{border:1px solid #e7e7e7;border-radius:15px;padding:16px;background:#fafafa}
@@ -358,14 +361,14 @@ function renderInvoice({ order, items }, settings) {
         </div>
         <div class="invoice-action-buttons">
           <a class="secondary inline-button" href="index.html">Pesan Lagi</a>
-          ${isMidtransOrder && !isCustomerPaid ? `<button id="payMidtransButton" class="primary" type="button">Bayar via Midtrans</button>` : ""}
-          ${isMidtransOrder && !isCustomerPaid && order.midtrans_redirect_url ? `<a class="secondary inline-button" href="${escapeHtml(order.midtrans_redirect_url)}" target="_blank" rel="noopener noreferrer">Buka halaman pembayaran</a>` : ""}
+          ${isMidtransOrder && !isCustomerPaid && !isOrderCancelled ? `<button id="payMidtransButton" class="primary" type="button">Bayar via Midtrans</button>` : ""}
+          ${isMidtransOrder && !isCustomerPaid && !isOrderCancelled && order.midtrans_redirect_url ? `<a class="secondary inline-button" href="${escapeHtml(order.midtrans_redirect_url)}" target="_blank" rel="noopener noreferrer">Buka halaman pembayaran</a>` : ""}
           <button id="printInvoice" class="primary" type="button">Cetak / Simpan PDF</button>
         </div>
       </div>
 
       ${warningHtml}
-      ${isMidtransOrder ? `<div id="midtransNotice" class="invoice-midtrans-notice ${isCustomerPaid ? "success" : ""}" role="status">${isCustomerPaid ? "Pembayaran telah dikonfirmasi oleh Midtrans. Invoice berstatus LUNAS." : "Invoice berhasil dibuat. Selesaikan pembayaran melalui Midtrans agar status invoice berubah menjadi LUNAS."}</div>` : ""}
+      ${isMidtransOrder ? `<div id="midtransNotice" class="invoice-midtrans-notice ${isCustomerPaid ? "success" : isOrderCancelled ? "error" : ""}" role="status">${isCustomerPaid ? "Pembayaran telah dikonfirmasi oleh Midtrans. Invoice berstatus LUNAS." : isOrderCancelled ? "Pesanan ini telah dibatalkan oleh admin. Pembayaran untuk invoice ini tidak dapat dilanjutkan." : paymentStatusText(order) === "KEDALUWARSA" ? "Waktu pembayaran Midtrans telah habis. Kamu dapat mencoba pembayaran baru melalui tombol di atas." : "Invoice berhasil dibuat. Selesaikan pembayaran melalui Midtrans agar status invoice berubah menjadi LUNAS."}</div>` : ""}
 
       <div class="invoice-shell">
         <div id="invoice" class="invoice-document">
@@ -387,7 +390,7 @@ function renderInvoice({ order, items }, settings) {
                   <span>Tanggal</span>
                   <strong>${safeDate(order.created_at)}</strong>
                 </div>
-                <span class="invoice-status ${isCustomerPaid ? "is-paid" : ""}">${escapeHtml(paymentStatusText(order))}</span>
+                <span class="invoice-status ${isCustomerPaid ? "is-paid" : isOrderCancelled ? "is-cancelled" : ""}">${escapeHtml(paymentStatusText(order))}</span>
               </div>
             </div>
 
