@@ -468,7 +468,8 @@ async function applyPromoCode() {
       p_code: code,
       p_items: cart.map(item => ({
         product_id: item.id,
-        quantity: item.qty
+        quantity: item.qty,
+        size: item.size || null
       }))
     });
     if (error) throw error;

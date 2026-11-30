@@ -70,21 +70,27 @@ function shell(session) {
     <div class="admin-app">
       <header class="admin-header"><div class="header-inner">
         <a class="brand-link" href="/admin.html"><strong>ITABAKA</strong><span>Admin Panel</span></a>
-        <nav class="main-nav">
-          ${navLink("/admin.html","Produk")}
-          ${navLink("/admin-all-orders.html","Semua Order")}
-          ${navLink("/admin-orders.html","Merchandise")}
-          ${navLink("/admin-apparel.html","Apparel")}
-          ${navLink("/admin.html?page=apparelTypes","Jenis Apparel")}
-          ${navLink("/admin-promos.html","Promo Member",true)}
-          ${navLink("/admin-settings.html","Pengaturan")}
-        </nav>
         <div class="header-actions"><span class="user-name">${escapeHtml(session.profile.display_name || session.user.email)}</span><a class="btn ghost" href="/" target="_blank" rel="noreferrer">Customer</a><button class="btn ghost" id="logout" type="button">Keluar</button></div>
       </div></header>
-      <main class="admin-main">
-        <div id="pageMessage"></div>
-        <section class="page-title-row"><div><div class="kicker">MEMBER & DISKON</div><h1>Promo Member</h1><p class="muted">Kelola kode promo berdasarkan nomor polisi kendaraan. Setiap kode hanya dapat dipakai satu kali sebelum direset admin.</p></div></section>
-        <div class="promo-admin-grid">
+      <div class="admin-workspace">
+        <aside class="admin-sidebar">
+          <div class="sidebar-caption">MENU UTAMA</div>
+          <nav class="main-nav" aria-label="Navigasi admin">
+            ${navLink("/admin.html","Produk")}
+            ${navLink("/admin.html?page=analytics","Analytics")}
+            ${navLink("/admin-all-orders.html","Semua Order")}
+            ${navLink("/admin-orders.html","Merchandise")}
+            ${navLink("/admin-apparel.html","Apparel")}
+            ${navLink("/admin.html?page=apparelTypes","Jenis Apparel")}
+            ${navLink("/admin-promos.html","Promo Member",true)}
+            ${navLink("/admin.html?page=websitePages","Halaman Website")}
+          </nav>
+          <div class="sidebar-bottom">${navLink("/admin-settings.html","Pengaturan")}</div>
+        </aside>
+        <main class="admin-main">
+          <div id="pageMessage"></div>
+          <section class="page-title-row"><div><div class="kicker">MEMBER & DISKON</div><h1>Promo Member</h1><p class="muted">Kelola kode promo berdasarkan nomor polisi kendaraan. Setiap kode hanya dapat dipakai satu kali sebelum direset admin.</p></div></section>
+          <div class="promo-admin-grid">
           <section class="promo-admin-card">
             <h2 id="promoFormTitle">Tambah Member</h2>
             <p class="muted small">Contoh kode: D 1234 ABC. Kode akan disimpan dalam huruf kapital.</p>
@@ -101,8 +107,9 @@ function shell(session) {
             <div class="page-title-row"><div><h2>Daftar Member</h2><p class="muted small">Pantau status penggunaan dan kelola kode promo.</p></div><button class="btn ghost" id="refreshMembers" type="button">Muat Ulang</button></div>
             <div class="promo-admin-table-wrap" id="memberTable"><p class="muted">Memuat data member...</p></div>
           </section>
-        </div>
-      </main>
+          </div>
+        </main>
+      </div>
     </div>
     <div id="promoModalRoot"></div>`;
 

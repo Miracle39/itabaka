@@ -5,6 +5,7 @@ import { escapeHtml, formatDate, formatRupiah } from "./lib/format.js";
 const page = new URLSearchParams(window.location.search).get("page") || document.body.dataset.adminPage || "products"; // apparelTypesPagePatch
 const app = document.querySelector("#app");
 let products = [];
+let apparelSizeStocks = [];
 let orders = [];
 let apparelTypes = [];
 let contentPages = [];
@@ -48,19 +49,40 @@ function formatMoneyField(input) {
   input.setSelectionRange(nextCaret, nextCaret);
 }
 
+document.addEventListener("wheel", event => {
+  const target = event.target;
+  if (target instanceof HTMLInputElement && target.type === "number" && document.activeElement === target) target.blur();
+}, { passive: true });
+
 document.addEventListener("input", event => {
   const target = event.target;
-  if (target instanceof HTMLInputElement && (target.matches("#pPrice") || target.matches("[data-reported-amount]"))) {
+  if (target instanceof HTMLInputElement && (target.matches("#pPrice") || target.matches("[data-apparel-extra-price]") || target.matches("[data-reported-amount]"))) {
     formatMoneyField(target);
   }
 });
 
 function msg(text, type = "") {
-  const el = $("#pageMessage");
-  if (!el) return;
-  el.innerHTML = `<div class="admin-message ${type}">${escapeHtml(text)}</div>`;
-  clearTimeout(msg.timer);
-  msg.timer = setTimeout(() => el.replaceChildren(), 5000);
+  let host = document.querySelector("#adminToastContainer");
+  if (!host) {
+    host = document.createElement("div");
+    host.id = "adminToastContainer";
+    host.className = "admin-toast-container";
+    host.setAttribute("aria-live", "polite");
+    host.setAttribute("aria-atomic", "false");
+    document.body.appendChild(host);
+  }
+  const isError = type === "error";
+  const toast = document.createElement("div");
+  toast.className = `admin-toast ${isError ? "error" : "success"}`;
+  toast.innerHTML = `<span class="admin-toast-icon" aria-hidden="true">${isError ? "!" : "✓"}</span><span class="admin-toast-message"></span><button class="admin-toast-close" type="button" aria-label="Tutup notifikasi">×</button>`;
+  toast.querySelector(".admin-toast-message").textContent = String(text ?? "");
+  toast.querySelector(".admin-toast-close").addEventListener("click", () => toast.remove());
+  host.appendChild(toast);
+  requestAnimationFrame(() => toast.classList.add("visible"));
+  window.setTimeout(() => {
+    toast.classList.remove("visible");
+    window.setTimeout(() => toast.remove(), 220);
+  }, isError ? 7000 : 4200);
 }
 
 function confirmDialog({ title = "Konfirmasi", message, confirmText = "Ya, lanjutkan", danger = false } = {}) {
@@ -149,6 +171,7 @@ function hrefFor(target) {
     : target === "merchandise" ? "/admin-orders.html"
     : target === "apparel" ? "/admin-apparel.html"
     : target === "promos" ? "/admin-promos.html"
+    : target === "websitePages" ? "/admin.html?page=websitePages"
     : "/admin-settings.html";
 }
 
@@ -165,16 +188,6 @@ function shell(session) {
             <strong>ITABAKA</strong>
             <span>Admin Panel</span>
           </a>
-          <nav class="main-nav">
-            ${nav("products","Produk")}
-            ${nav("analytics","Analytics")}
-            ${nav("allOrders","Semua Order")}
-            ${nav("merchandise","Merchandise")}
-            ${nav("apparel","Apparel")}
-            ${nav("apparelTypes","Jenis Apparel")}
-            ${nav("promos","Promo Member")}
-            ${nav("settings","Pengaturan")}
-          </nav>
           <div class="header-actions">
             <span class="user-name">${escapeHtml(session.profile.display_name || session.user.email)}</span>
             <a class="btn ghost" href="/" target="_blank" rel="noreferrer">Customer</a>
@@ -182,10 +195,28 @@ function shell(session) {
           </div>
         </div>
       </header>
-      <main class="admin-main">
-        <div id="pageMessage"></div>
-        <div id="pageContent"></div>
-      </main>
+      <div class="admin-workspace">
+        <aside class="admin-sidebar">
+          <div class="sidebar-caption">MENU UTAMA</div>
+          <nav class="main-nav" aria-label="Navigasi admin">
+            ${nav("products","Produk")}
+            ${nav("analytics","Analytics")}
+            ${nav("allOrders","Semua Order")}
+            ${nav("merchandise","Merchandise")}
+            ${nav("apparel","Apparel")}
+            ${nav("apparelTypes","Jenis Apparel")}
+            ${nav("promos","Promo Member")}
+            ${nav("websitePages","Halaman Website")}
+          </nav>
+          <div class="sidebar-bottom">
+            ${nav("settings","Pengaturan")}
+          </div>
+        </aside>
+        <main class="admin-main">
+          <div id="pageMessage"></div>
+          <div id="pageContent"></div>
+        </main>
+      </div>
     </div>`;
 
   $("#logout").onclick = async () => {
@@ -194,6 +225,8 @@ function shell(session) {
   };
 }
 
+const apparelSizeHasExtraPrice = size => !["XS", "S", "M", "L"].includes(String(size || "").trim().toUpperCase());
+
 async function loadProducts() {
   const { data, error } = await supabase.from("products").select(`
     id,code,name,description,price,image_url,stock,active,sort_order,
@@ -201,6 +234,18 @@ async function loadProducts() {
   `).order("sort_order").order("name");
   if (error) throw error;
   products = data || [];
+  const [stockResult, priceResult] = await Promise.all([
+    supabase.from("apparel_size_stocks").select("product_id,size,stock"),
+    supabase.from("apparel_size_prices").select("product_id,size,extra_price")
+  ]);
+  if (stockResult.error) throw stockResult.error;
+  if (priceResult.error) throw priceResult.error;
+  apparelSizeStocks = stockResult.data || [];
+  const sizePrices = priceResult.data || [];
+  products.forEach(product => {
+    product.sizeStocks = Object.fromEntries(apparelSizeStocks.filter(row => row.product_id === product.id).map(row => [row.size, Number(row.stock)]));
+    product.sizeExtraPrices = Object.fromEntries(sizePrices.filter(row => row.product_id === product.id && apparelSizeHasExtraPrice(row.size)).map(row => [row.size, Number(row.extra_price)]));
+  });
 }
 
 async function loadApparelTypes() {
@@ -362,10 +407,82 @@ async function loadSettings() {
 
 async function loadContentPages() {
   const { data, error } = await supabase.from("site_pages")
-    .select("slug,title,content,active,sort_order")
+    .select("slug,title,content,content_blocks,active,sort_order")
     .order("sort_order");
   if (error) throw error;
   contentPages = data || [];
+}
+
+async function addHeroSlide() {
+  try {
+    const nextOrder = heroSlides.length ? Math.max(...heroSlides.map(slide => Number(slide.sort_order) || 0)) + 1 : 1;
+    const { data, error } = await supabase.from("site_hero_slides").insert({ title: "", subtitle: "", sort_order: nextOrder, is_active: false }).select("id,image_url,title,subtitle,button_text,button_url,sort_order,is_active").single();
+    if (error) throw error;
+    heroSlides.push(data);
+    renderHeroSlidesEditor();
+    msg("Slide baru ditambahkan. Upload gambar lalu simpan.", "success");
+  } catch (error) { msg("Gagal menambahkan slide: " + error.message, "error"); }
+}
+
+async function deleteHeroSlide(id) {
+  const slide = heroSlides.find(item => item.id === id);
+  if (!await confirmDialog({ title: "Hapus slide?", message: "Slide ini akan dihapus dari slideshow halaman Home.", confirmText: "Hapus", danger: true })) return;
+  try {
+    const { error } = await supabase.from("site_hero_slides").delete().eq("id", id);
+    if (error) throw error;
+    heroSlides = heroSlides.filter(item => item.id !== id);
+    renderHeroSlidesEditor();
+    msg("Slide berhasil dihapus.", "success");
+  } catch (error) { msg("Gagal menghapus slide: " + error.message, "error"); }
+}
+
+function renderHeroSlidesEditor() {
+  const target = $("#heroSlidesEditor");
+  if (!target) return;
+  target.innerHTML = heroSlides.length ? heroSlides.map((slide, index) => `
+    <article class="hero-slide-editor" data-hero-slide="${escapeHtml(slide.id)}">
+      <div class="hero-slide-thumb">${slide.image_url ? `<img src="${escapeHtml(slide.image_url)}" alt="Slide ${index + 1}">` : `<span>Belum ada gambar</span>`}</div>
+      <div class="hero-slide-fields">
+        <label>Gambar Slide<input type="file" data-slide-image accept="image/png,image/jpeg,image/webp"></label>
+        <label>Judul<input data-slide-title maxlength="120" value="${escapeHtml(slide.title || "")}" placeholder="Judul banner (opsional)"></label>
+        <label>Deskripsi<textarea data-slide-subtitle rows="2" maxlength="300" placeholder="Deskripsi singkat (opsional)">${escapeHtml(slide.subtitle || "")}</textarea></label>
+        <div class="form-grid two"><label>Teks Tombol<input data-slide-button maxlength="40" value="${escapeHtml(slide.button_text || "")}" placeholder="Contoh: Lihat Koleksi"></label><label>Link Tombol<input data-slide-url maxlength="300" value="${escapeHtml(slide.button_url || "")}" placeholder="#products"></label></div>
+        <div class="hero-slide-options"><label>Urutan<input data-slide-order type="number" min="0" step="1" value="${Number(slide.sort_order) || 0}"></label><label class="toggle-row"><input data-slide-active type="checkbox" ${slide.is_active ? "checked" : ""}> Tampilkan</label></div>
+        <div class="actions"><button class="btn primary" type="button" data-save-slide>Simpan Slide</button><button class="btn danger" type="button" data-delete-slide>Hapus</button></div>
+      </div>
+    </article>`).join("") : `<div class="empty-state">Belum ada slide. Tambahkan gambar pertama untuk mulai membuat slideshow.</div>`;
+  $("#addHeroSlide")?.addEventListener("click", addHeroSlide);
+  target.querySelectorAll("[data-save-slide]").forEach(button => button.addEventListener("click", () => saveHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
+  target.querySelectorAll("[data-delete-slide]").forEach(button => button.addEventListener("click", () => deleteHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
+}
+
+async function saveHeroSlide(id) {
+  const editor = document.querySelector(`[data-hero-slide="${CSS.escape(id)}"]`);
+  if (!editor) return;
+  const button = editor.querySelector("[data-save-slide]");
+  button.disabled = true;
+  try {
+    const current = heroSlides.find(slide => slide.id === id);
+    const file = editor.querySelector("[data-slide-image]").files?.[0];
+    const imageUrl = file ? await uploadAsset("site-media", "hero-slides", file) : current?.image_url || null;
+    if (!imageUrl) throw new Error("Upload gambar slide terlebih dahulu.");
+    const payload = {
+      image_url: imageUrl,
+      title: editor.querySelector("[data-slide-title]").value.trim(),
+      subtitle: editor.querySelector("[data-slide-subtitle]").value.trim(),
+      button_text: editor.querySelector("[data-slide-button]").value.trim(),
+      button_url: editor.querySelector("[data-slide-url]").value.trim(),
+      sort_order: Math.max(0, Number(editor.querySelector("[data-slide-order]").value) || 0),
+      is_active: editor.querySelector("[data-slide-active]").checked,
+      updated_at: new Date().toISOString()
+    };
+    const { error } = await supabase.from("site_hero_slides").update(payload).eq("id", id);
+    if (error) throw error;
+    heroSlides = heroSlides.map(slide => slide.id === id ? { ...slide, ...payload } : slide).sort((a,b) => a.sort_order - b.sort_order);
+    renderHeroSlidesEditor();
+    msg("Slide berhasil disimpan.", "success");
+  } catch (error) { msg("Gagal menyimpan slide: " + error.message, "error"); }
+  finally { button.disabled = false; }
 }
 
 async function loadHeroSlides() {
@@ -528,11 +645,12 @@ function renderProductsPage() {
           <label>Deskripsi<textarea id="pDescription" rows="4" maxlength="1000"></textarea></label>
           <div class="form-grid two">
             <label>Harga<input id="pPrice" type="text" inputmode="numeric" autocomplete="off" placeholder="Contoh: 100.000" required></label>
-            <label>Stok<input id="pStock" type="number" min="0"></label>
+            <label id="globalStockField">Stok<input id="pStock" type="number" min="0"></label>
           </div>
-          <label>Ukuran tersedia <span class="muted">(untuk kaos/jaket)</span>
+          <label id="availableSizesField">Ukuran tersedia <span class="muted">(untuk kaos/jaket)</span>
             <input id="pSizes" placeholder="S, M, L, XL, 2XL">
           </label>
+          <div id="apparelSizeStockFields" class="apparel-size-stock-fields hidden"></div>
           <div class="form-grid two">
             <label>Status
               <select id="pActive">
@@ -746,10 +864,13 @@ function renderCatalogList() {
         <div class="catalog-details">
           <div><span>Kategori</span><strong>${productCategoryLabel(p.category, p.apparel_type)}</strong></div>
           <div><span>Harga</span><strong>${formatRupiah(p.price)}</strong></div>
-          <div><span>Stok</span><strong>${p.stock ?? "∞"}</strong></div>
+          <div><span>Stok</span><strong>${(p.category === "APPAREL" || p.apparel_type) ? (p.available_sizes || []).map(size => `${escapeHtml(size)}: ${Number(p.sizeStocks?.[size] || 0)}`).join(" · ") || "Atur stok size" : (p.stock ?? "∞")}</strong></div>
           <div><span>Ukuran</span><strong>${(p.available_sizes || []).length ? escapeHtml(p.available_sizes.join(", ")) : "-"}</strong></div>
         </div>
         <div class="catalog-card-actions">
+          <button class="btn ${p.active ? "ghost" : "primary"}" type="button" data-toggle-product-active="${p.id}">
+            ${p.active ? "Nonaktifkan" : "Aktifkan"}
+          </button>
           <button class="btn ghost" type="button" data-edit="${p.id}">Edit Produk</button>
           <button class="btn ghost danger-outline" type="button" data-delete-product="${p.id}">Hapus</button>
         </div>
@@ -772,8 +893,25 @@ function renderCatalogList() {
     ${renderGroup("Apparel", apparel, "apparel-section")}
   ` : `<div class="empty-state">Tidak ada produk yang cocok dengan pencarian.</div>`;
 
+  document.querySelectorAll("[data-toggle-product-active]").forEach(b => b.onclick = () => toggleProductActive(b.dataset.toggleProductActive));
   document.querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editProduct(b.dataset.edit));
   document.querySelectorAll("[data-delete-product]").forEach(b => b.onclick = () => deleteProduct(b.dataset.deleteProduct));
+}
+
+async function toggleProductActive(id) {
+  const product = products.find(item => item.id === id);
+  if (!product) return msg("Produk tidak ditemukan. Muat ulang halaman lalu coba lagi.", "error");
+
+  const nextActive = !product.active;
+  const { error } = await supabase
+    .from("products")
+    .update({ active: nextActive })
+    .eq("id", id);
+
+  if (error) return msg("Gagal mengubah status produk: " + error.message, "error");
+  await loadProducts();
+  renderCatalogList();
+  msg(nextActive ? `Produk "${product.name}" berhasil diaktifkan.` : `Produk "${product.name}" berhasil dinonaktifkan.`, "success");
 }
 
 async function deleteProduct(id) {
@@ -788,7 +926,12 @@ async function deleteProduct(id) {
     .eq("product_id", id)
     .limit(1);
   if (checkError) return msg("Gagal memeriksa riwayat pesanan produk: " + checkError.message, "error");
-  if (linkedItems?.length) return msg(`Produk "${product.name}" sudah tercatat dalam pesanan dan tidak bisa dihapus. Nonaktifkan produk jika tidak ingin ditampilkan lagi.`, "error");
+  if (linkedItems?.length) {
+    const guidance = product.active
+      ? "Nonaktifkan produk melalui tombol pada kartu produk jika tidak ingin ditampilkan lagi."
+      : "Produk ini sudah nonaktif. Status tersebut sudah cukup untuk menyembunyikannya dari katalog; riwayat pesanan tetap membutuhkan data produk ini.";
+    return msg(`Produk "${product.name}" pernah digunakan dalam pesanan sehingga tidak bisa dihapus. ${guidance}`, "error");
+  }
 
   const confirmed = await confirmDialog({
     title: "Hapus Produk?",
@@ -810,9 +953,28 @@ async function deleteProduct(id) {
 function syncApparelTypeField() {
   const isApparel = $("#pCategory")?.value === "APPAREL";
   $("#apparelTypeField")?.classList.toggle("hidden", !isApparel);
-  const sizesLabel = $("#pSizes")?.closest("label");
+  const sizesLabel = $("#availableSizesField");
   if (sizesLabel) sizesLabel.classList.toggle("hidden", !isApparel);
+  $("#globalStockField")?.classList.toggle("hidden", isApparel);
+  renderApparelSizeStockInputs();
 }
+
+function renderApparelSizeStockInputs(values = null) {
+  const host = $("#apparelSizeStockFields");
+  if (!host) return;
+  const isApparel = $("#pCategory")?.value === "APPAREL";
+  host.classList.toggle("hidden", !isApparel);
+  if (!isApparel) { host.innerHTML = ""; return; }
+  const sizes = [...new Set((($("#pSizes")?.value || "").split(",").map(x => x.trim().toUpperCase()).filter(Boolean)))];
+  const current = values || Object.fromEntries([...host.querySelectorAll("[data-apparel-stock]")].map(input => [input.dataset.apparelStock, input.value]));
+  const currentPrices = Object.fromEntries([...host.querySelectorAll("[data-apparel-extra-price]")].map(input => [input.dataset.apparelExtraPrice, input.value]));
+  const prices = values?.prices || currentPrices;
+  host.innerHTML = `<div class="apparel-stock-heading"><strong>Stok dan Harga per Ukuran</strong><span class="muted">Atur stok dan tambahan harga masing-masing ukuran. Isi 0 jika tidak ada tambahan.</span></div>` + (sizes.length ? `<div class="apparel-size-price-grid"><div class="apparel-size-price-head"><span>Ukuran</span><span>Stok</span><span>Tambahan harga</span></div>${sizes.map(size => `<div class="apparel-size-price-row"><strong>${escapeHtml(size)}</strong><input type="number" min="0" step="1" data-apparel-stock="${escapeHtml(size)}" value="${escapeHtml(current[size] ?? 0)}" aria-label="Stok ${escapeHtml(size)}">${apparelSizeHasExtraPrice(size) ? `<input type="text" inputmode="numeric" autocomplete="off" data-apparel-extra-price="${escapeHtml(size)}" value="${escapeHtml(formatThousands(prices[size] ?? 0))}" aria-label="Tambahan harga ${escapeHtml(size)}" placeholder="0">` : `<span class="muted" aria-label="Tidak ada tambahan harga">—</span>`}</div>`).join("")}</div>` : `<p class="muted">Masukkan ukuran terlebih dahulu.</p>`);
+}
+
+document.addEventListener("change", event => {
+  if (event.target?.id === "pSizes") renderApparelSizeStockInputs();
+});
 
 function editProduct(id) {
   const p = products.find(x => x.id === id);
@@ -828,6 +990,7 @@ function editProduct(id) {
   $("#pPrice").value = formatThousands(p.price ?? "");
   $("#pStock").value = p.stock ?? "";
   $("#pSizes").value = (p.available_sizes || []).join(", ");
+  renderApparelSizeStockInputs({ ...p.sizeStocks, prices: p.sizeExtraPrices || {} });
   $("#pActive").value = String(p.active);
   $("#pFeatured").checked = p.featured === true;
   currentProductImageUrl = p.image_url || null;
@@ -851,6 +1014,7 @@ function resetProductForm() {
   $("#pCategory").value = "MERCHANDISE";
   renderApparelTypeOptions();
   syncApparelTypeField();
+  renderApparelSizeStockInputs({});
   $("#pActive").value = "true";
   if ($("#pFeatured")) $("#pFeatured").checked = false;
   $("#productFormTitle").textContent = "Tambah Produk";
@@ -951,7 +1115,7 @@ async function saveProduct(e) {
       apparel_type: apparelType,
       description: $("#pDescription").value.trim() || null,
       price: parseMoneyInput($("#pPrice").value),
-      stock: $("#pStock").value === "" ? null : Number($("#pStock").value),
+      stock: category === "APPAREL" ? null : ($("#pStock").value === "" ? null : Number($("#pStock").value)),
       available_sizes: category === "MERCHANDISE" ? [] : [...new Set(sizes)],
       image_url: imageUrl,
       active: $("#pActive").value === "true",
@@ -964,9 +1128,24 @@ async function saveProduct(e) {
 
     const result = editingProductId
       ? await supabase.from("products").update(payload).eq("id", editingProductId)
-      : await supabase.from("products").insert(payload);
+      : await supabase.from("products").insert(payload).select("id");
 
     if (result.error) throw result.error;
+
+    const savedProductId = editingProductId || result.data?.[0]?.id;
+    if (category === "APPAREL") {
+      if (!savedProductId) throw new Error("Produk tersimpan, tetapi ID produk tidak ditemukan untuk menyimpan stok ukuran.");
+      const stockRows = [...document.querySelectorAll("[data-apparel-stock]")].map(input => ({ product_id: savedProductId, size: input.dataset.apparelStock, stock: Number(String(input.value).replace(/\D/g, "")) }));
+      const priceRows = [...document.querySelectorAll("[data-apparel-extra-price]")].filter(input => apparelSizeHasExtraPrice(input.dataset.apparelExtraPrice)).map(input => ({ product_id: savedProductId, size: input.dataset.apparelExtraPrice, extra_price: parseMoneyInput(input.value) }));
+      if (stockRows.some(row => !Number.isInteger(row.stock) || row.stock < 0)) throw new Error("Stok ukuran harus berupa angka bulat minimal 0.");
+      if (priceRows.some(row => !Number.isSafeInteger(row.extra_price) || row.extra_price < 0)) throw new Error("Tambahan harga ukuran tidak valid.");
+      const { error: deleteStockError } = await supabase.from("apparel_size_stocks").delete().eq("product_id", savedProductId);
+      if (deleteStockError) throw deleteStockError;
+      if (stockRows.length) { const { error: insertStockError } = await supabase.from("apparel_size_stocks").insert(stockRows); if (insertStockError) throw insertStockError; }
+      const { error: deletePriceError } = await supabase.from("apparel_size_prices").delete().eq("product_id", savedProductId);
+      if (deletePriceError) throw deletePriceError;
+      if (priceRows.length) { const { error: insertPriceError } = await supabase.from("apparel_size_prices").insert(priceRows); if (insertPriceError) throw insertPriceError; }
+    }
 
     const wasEditing = Boolean(editingProductId);
     resetProductForm();
@@ -1539,10 +1718,6 @@ function renderSettingsPage() {
           <label>Warna Utama<input id="sPrimary" type="color"></label>
           <label>Warna Aksen<input id="sAccent" type="color"></label>
         </div>
-        <div class="settings-info-editors">
-          <div class="settings-info-heading"><strong>Halaman Informasi</strong><p class="muted small">Konten Tentang Kami, Terms and Conditions, FAQ, dan layanan disimpan di Supabase.</p></div>
-          <div id="contentPagesEditor" class="content-pages-grid"></div>
-        </div>
       </section>
 
       <section class="panel-card">
@@ -1573,118 +1748,100 @@ function renderSettingsPage() {
   $("#sPrimary").value = settings.primary_color || "#111111";
   $("#sAccent").value = settings.accent_color || "#777777";
   renderSettingsPreview();
-  renderContentPagesEditor();
   renderHeroSlidesEditor();
   $("#settingsForm").onsubmit = saveSettings;
 }
 
-function renderContentPagesEditor() {
-  const target = $("#contentPagesEditor");
-  if (!target) return;
-  target.innerHTML = contentPages.map(item => `
-    <div class="content-page-editor" data-content-page="${escapeHtml(item.slug)}">
-      <label>${escapeHtml(item.title)}<input data-content-title value="${escapeHtml(item.title)}" maxlength="100"></label>
-      <label>Isi halaman<textarea data-content-body rows="5" maxlength="12000">${escapeHtml(item.content || "")}</textarea></label>
-      <div class="actions"><button class="btn ghost" type="button" data-save-content-page="${escapeHtml(item.slug)}">Simpan Halaman</button></div>
-    </div>`).join("");
-  target.querySelectorAll("[data-save-content-page]").forEach(button => {
-    button.addEventListener("click", () => saveContentPage(button.dataset.saveContentPage));
+function pageBlocks(item) {
+  if (Array.isArray(item.content_blocks) && item.content_blocks.length) return item.content_blocks;
+  const legacy = String(item.content || "").trim();
+  return legacy ? [{ id: crypto.randomUUID(), type: "text", heading: "", text: legacy }] : [];
+}
+
+let activePageSlug = null;
+let pageEditorBlocks = [];
+let draggedBlockIndex = null;
+
+function renderWebsitePagesPage() {
+  const selected = contentPages.find(item => item.slug === activePageSlug) || contentPages[0];
+  if (!selected) {
+    $("#pageContent").innerHTML = `<div class="empty-state">Belum ada halaman informasi.</div>`;
+    return;
+  }
+  activePageSlug = selected.slug;
+  pageEditorBlocks = pageBlocks(selected).map(block => ({ id: block.id || crypto.randomUUID(), ...block }));
+  $("#pageContent").innerHTML = `
+    <section class="page-title-row"><div><div class="kicker">KONTEN WEBSITE</div><h1>Halaman Website</h1><p class="muted">Susun teks, foto dokumentasi, banner, dan galeri untuk halaman customer.</p></div></section>
+    <section class="panel-card page-builder-shell">
+      <div class="page-builder-toolbar">
+        <label class="page-builder-select">Pilih Halaman<select id="websitePageSelect">${contentPages.map(item => `<option value="${escapeHtml(item.slug)}" ${item.slug===selected.slug?'selected':''}>${escapeHtml(item.title)}</option>`).join("")}</select></label>
+        <label class="page-builder-title">Judul Halaman<input id="websitePageTitle" maxlength="100" value="${escapeHtml(selected.title)}"></label>
+        <label class="page-builder-active"><input id="websitePageActive" type="checkbox" ${selected.active!==false?'checked':''}> Tampilkan di website</label>
+      </div>
+      <div class="page-builder-intro"><strong>Susun isi halaman</strong><span>Tambahkan bagian, lalu atur urutannya dengan tombol panah atau tarik kartu.</span></div>
+      <div id="pageBuilderBlocks" class="page-builder-blocks"></div>
+      <div class="page-builder-add"><select id="newPageBlockType"><option value="text">Teks</option><option value="image">Gambar</option><option value="image_text">Gambar + Teks</option><option value="gallery">Galeri Foto</option><option value="banner">Banner Lebar</option><option value="video">Video YouTube</option></select><button class="btn ghost" id="addPageBlock" type="button">＋ Tambah Bagian</button></div>
+      <div class="page-builder-footer"><span class="muted small">Perubahan baru tampil setelah disimpan.</span><button class="btn primary" id="saveWebsitePage" type="button">Simpan Halaman</button></div>
+    </section>`;
+  $("#websitePageSelect").onchange = () => { activePageSlug = $("#websitePageSelect").value; renderWebsitePagesPage(); };
+  $("#addPageBlock").onclick = () => {
+    const type = $("#newPageBlockType").value;
+    const defaults = { text:{heading:"",text:""}, image:{url:"",alt:"",caption:"",position:"center"}, image_text:{url:"",alt:"",heading:"",text:"",position:"left"}, gallery:{images:[],columns:3}, banner:{url:"",alt:"",caption:""}, video:{url:"",caption:""} };
+    pageEditorBlocks.push({id:crypto.randomUUID(),type,...defaults[type]});
+    renderPageBuilderBlocks();
+  };
+  $("#saveWebsitePage").onclick = saveWebsitePage;
+  renderPageBuilderBlocks();
+}
+
+function renderPageBuilderBlocks() {
+  const host = $("#pageBuilderBlocks");
+  if (!host) return;
+  const titles = {text:"Teks",image:"Gambar",image_text:"Gambar + Teks",gallery:"Galeri Foto",banner:"Banner Lebar",video:"Video YouTube"};
+  host.innerHTML = pageEditorBlocks.map((block,index) => `
+    <article class="page-builder-block" draggable="true" data-block-index="${index}">
+      <div class="page-builder-block-head"><span class="drag-handle" title="Tarik untuk memindahkan">⠿</span><strong>Bagian ${index+1} · ${titles[block.type]||'Konten'}</strong><div class="page-builder-block-actions"><button type="button" class="btn tiny ghost" data-move-block="up" data-index="${index}" ${index===0?'disabled':''}>↑</button><button type="button" class="btn tiny ghost" data-move-block="down" data-index="${index}" ${index===pageEditorBlocks.length-1?'disabled':''}>↓</button><button type="button" class="btn tiny danger" data-remove-block="${index}">Hapus</button></div></div>
+      ${renderPageBlockFields(block,index)}
+    </article>`).join("") || `<div class="empty-state">Belum ada bagian. Tambahkan teks, gambar, atau galeri.</div>`;
+  host.querySelectorAll('[data-remove-block]').forEach(btn=>btn.onclick=()=>{pageEditorBlocks.splice(Number(btn.dataset.removeBlock),1);renderPageBuilderBlocks();});
+  host.querySelectorAll('[data-move-block]').forEach(btn=>btn.onclick=()=>{const i=Number(btn.dataset.index),j=btn.dataset.moveBlock==='up'?i-1:i+1;if(j<0||j>=pageEditorBlocks.length)return;[pageEditorBlocks[i],pageEditorBlocks[j]]=[pageEditorBlocks[j],pageEditorBlocks[i]];renderPageBuilderBlocks();});
+  host.querySelectorAll('[data-block-field]').forEach(field=>field.addEventListener('input',()=>{const b=pageEditorBlocks[Number(field.dataset.index)];b[field.dataset.blockField]=field.type==='number'?Number(field.value):field.value;}));
+  host.querySelectorAll('[data-block-file]').forEach(field=>field.addEventListener('change',async()=>{const files=[...(field.files||[])];if(!files.length)return;const i=Number(field.dataset.index),b=pageEditorBlocks[i];try{field.disabled=true;if(field.dataset.blockFile==='gallery'){for(const file of files){const url=await uploadAsset('site-media','page-content',file);b.images=[...(b.images||[]),url];}}else{b.url=await uploadAsset('site-media','page-content',files[0]);}renderPageBuilderBlocks();msg('Gambar berhasil diunggah.','success');}catch(error){msg('Gagal upload gambar: '+error.message,'error');field.disabled=false;}}));
+  host.querySelectorAll('[data-gallery-remove]').forEach(btn=>btn.onclick=()=>{const [i,j]=btn.dataset.galleryRemove.split(':').map(Number);pageEditorBlocks[i].images.splice(j,1);renderPageBuilderBlocks();});
+  host.querySelectorAll('.page-builder-block').forEach(card=>{
+    card.addEventListener('dragstart',e=>{draggedBlockIndex=Number(card.dataset.blockIndex);e.dataTransfer.effectAllowed='move';});
+    card.addEventListener('dragover',e=>{e.preventDefault();card.classList.add('drag-over');});
+    card.addEventListener('dragleave',()=>card.classList.remove('drag-over'));
+    card.addEventListener('drop',e=>{e.preventDefault();card.classList.remove('drag-over');const to=Number(card.dataset.blockIndex);if(draggedBlockIndex===null||draggedBlockIndex===to)return;const [moved]=pageEditorBlocks.splice(draggedBlockIndex,1);pageEditorBlocks.splice(to,0,moved);draggedBlockIndex=null;renderPageBuilderBlocks();});
   });
 }
 
-function renderHeroSlidesEditor() {
-  const target = $("#heroSlidesEditor");
-  if (!target) return;
-  target.innerHTML = heroSlides.length ? heroSlides.map((slide, index) => `
-    <article class="hero-slide-editor" data-hero-slide="${escapeHtml(slide.id)}">
-      <div class="hero-slide-thumb">${slide.image_url ? `<img src="${escapeHtml(slide.image_url)}" alt="Slide ${index + 1}">` : `<span>Belum ada gambar</span>`}</div>
-      <div class="hero-slide-fields">
-        <label>Gambar Slide<input type="file" data-slide-image accept="image/png,image/jpeg,image/webp"></label>
-        <label>Judul<input data-slide-title maxlength="120" value="${escapeHtml(slide.title || "")}" placeholder="Judul banner (opsional)"></label>
-        <label>Deskripsi<textarea data-slide-subtitle rows="2" maxlength="300" placeholder="Deskripsi singkat (opsional)">${escapeHtml(slide.subtitle || "")}</textarea></label>
-        <div class="form-grid two"><label>Teks Tombol<input data-slide-button maxlength="40" value="${escapeHtml(slide.button_text || "")}" placeholder="Contoh: Lihat Koleksi"></label><label>Link Tombol<input data-slide-url maxlength="300" value="${escapeHtml(slide.button_url || "")}" placeholder="#products"></label></div>
-        <div class="hero-slide-options"><label>Urutan<input data-slide-order type="number" min="0" step="1" value="${Number(slide.sort_order) || 0}"></label><label class="toggle-row"><input data-slide-active type="checkbox" ${slide.is_active ? "checked" : ""}> Tampilkan</label></div>
-        <div class="actions"><button class="btn primary" type="button" data-save-slide>Simpan Slide</button><button class="btn danger" type="button" data-delete-slide>Hapus</button></div>
-      </div>
-    </article>`).join("") : `<div class="empty-state">Belum ada slide. Tambahkan gambar pertama untuk mulai membuat slideshow.</div>`;
-  $("#addHeroSlide")?.addEventListener("click", addHeroSlide);
-  target.querySelectorAll("[data-save-slide]").forEach(button => button.addEventListener("click", () => saveHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
-  target.querySelectorAll("[data-delete-slide]").forEach(button => button.addEventListener("click", () => deleteHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
+function renderPageBlockFields(b,i) {
+  const field=(name,label,value,kind='text')=>`<label>${label}<input type="${kind}" data-index="${i}" data-block-field="${name}" value="${escapeHtml(value??'')}"></label>`;
+  const area=(name,label,value)=>`<label>${label}<textarea rows="4" data-index="${i}" data-block-field="${name}">${escapeHtml(value??'')}</textarea></label>`;
+  const imageUpload=`<label>Upload gambar<input type="file" accept="image/png,image/jpeg,image/webp" data-index="${i}" data-block-file="image"></label>`;
+  const preview=b.url?`<img class="page-block-preview" src="${escapeHtml(b.url)}" alt="">`:'';
+  if(b.type==='text') return `<div class="stack">${field('heading','Judul bagian',b.heading)}${area('text','Isi teks',b.text)}</div>`;
+  if(b.type==='image') return `<div class="stack">${imageUpload}${preview}${field('alt','Teks alternatif',b.alt)}${field('caption','Keterangan foto',b.caption)}<label>Posisi gambar<select data-index="${i}" data-block-field="position"><option value="center" ${b.position==='center'?'selected':''}>Tengah</option><option value="left" ${b.position==='left'?'selected':''}>Kiri</option><option value="right" ${b.position==='right'?'selected':''}>Kanan</option></select></label></div>`;
+  if(b.type==='image_text') return `<div class="stack">${imageUpload}${preview}${field('alt','Teks alternatif',b.alt)}${field('heading','Judul',b.heading)}${area('text','Isi teks',b.text)}<label>Posisi gambar<select data-index="${i}" data-block-field="position"><option value="left" ${b.position!=='right'?'selected':''}>Kiri</option><option value="right" ${b.position==='right'?'selected':''}>Kanan</option></select></label></div>`;
+  if(b.type==='banner') return `<div class="stack">${imageUpload}${preview}${field('alt','Teks alternatif',b.alt)}${field('caption','Keterangan banner',b.caption)}</div>`;
+  if(b.type==='gallery') return `<div class="stack"><label>Tambah foto<input type="file" accept="image/png,image/jpeg,image/webp" multiple data-index="${i}" data-block-file="gallery"></label><div class="page-gallery-previews">${(b.images||[]).map((url,j)=>`<div><img src="${escapeHtml(url)}" alt=""><button type="button" class="btn tiny danger" data-gallery-remove="${i}:${j}">Hapus</button></div>`).join('')}</div><label>Jumlah kolom<select data-index="${i}" data-block-field="columns"><option value="2" ${Number(b.columns)===2?'selected':''}>2 kolom</option><option value="3" ${Number(b.columns||3)===3?'selected':''}>3 kolom</option><option value="4" ${Number(b.columns)===4?'selected':''}>4 kolom</option></select></label></div>`;
+  if(b.type==='video') return `<div class="stack">${field('url','Link video YouTube',b.url,'url')}${field('caption','Keterangan video',b.caption)}</div>`;
+  return '';
 }
 
-async function addHeroSlide() {
+async function saveWebsitePage() {
+  const page=contentPages.find(item=>item.slug===activePageSlug);if(!page)return;
+  const button=$('#saveWebsitePage');button.disabled=true;
   try {
-    const nextOrder = heroSlides.length ? Math.max(...heroSlides.map(slide => Number(slide.sort_order) || 0)) + 1 : 1;
-    const { data, error } = await supabase.from("site_hero_slides").insert({ title: "", subtitle: "", sort_order: nextOrder, is_active: false }).select("id,image_url,title,subtitle,button_text,button_url,sort_order,is_active").single();
-    if (error) throw error;
-    heroSlides.push(data);
-    renderHeroSlidesEditor();
-    msg("Slide baru ditambahkan. Upload gambar lalu simpan.", "success");
-  } catch (error) { msg("Gagal menambahkan slide: " + error.message, "error"); }
-}
-
-async function saveHeroSlide(id) {
-  const editor = document.querySelector(`[data-hero-slide="${CSS.escape(id)}"]`);
-  if (!editor) return;
-  const button = editor.querySelector("[data-save-slide]");
-  button.disabled = true;
-  try {
-    const current = heroSlides.find(slide => slide.id === id);
-    const file = editor.querySelector("[data-slide-image]").files?.[0];
-    const imageUrl = file ? await uploadAsset("site-media", "hero-slides", file) : current?.image_url || null;
-    if (!imageUrl) throw new Error("Upload gambar slide terlebih dahulu.");
-    const payload = {
-      image_url: imageUrl,
-      title: editor.querySelector("[data-slide-title]").value.trim(),
-      subtitle: editor.querySelector("[data-slide-subtitle]").value.trim(),
-      button_text: editor.querySelector("[data-slide-button]").value.trim(),
-      button_url: editor.querySelector("[data-slide-url]").value.trim(),
-      sort_order: Math.max(0, Number(editor.querySelector("[data-slide-order]").value) || 0),
-      is_active: editor.querySelector("[data-slide-active]").checked,
-      updated_at: new Date().toISOString()
-    };
-    const { error } = await supabase.from("site_hero_slides").update(payload).eq("id", id);
-    if (error) throw error;
-    heroSlides = heroSlides.map(slide => slide.id === id ? { ...slide, ...payload } : slide).sort((a,b) => a.sort_order - b.sort_order);
-    renderHeroSlidesEditor();
-    msg("Slide berhasil disimpan.", "success");
-  } catch (error) { msg("Gagal menyimpan slide: " + error.message, "error"); }
-  finally { button.disabled = false; }
-}
-
-async function deleteHeroSlide(id) {
-  const slide = heroSlides.find(item => item.id === id);
-  if (!await confirmDialog({ title: "Hapus slide?", message: "Slide ini akan dihapus dari slideshow halaman Home.", confirmText: "Hapus", danger: true })) return;
-  try {
-    const { error } = await supabase.from("site_hero_slides").delete().eq("id", id);
-    if (error) throw error;
-    heroSlides = heroSlides.filter(item => item.id !== id);
-    renderHeroSlidesEditor();
-    msg("Slide berhasil dihapus.", "success");
-  } catch (error) { msg("Gagal menghapus slide: " + error.message, "error"); }
-}
-
-async function saveContentPage(slug) {
-  const editor = document.querySelector(`[data-content-page="${CSS.escape(slug)}"]`);
-  if (!editor) return;
-  const button = editor.querySelector("[data-save-content-page]");
-  button.disabled = true;
-  try {
-    const payload = {
-      title: editor.querySelector("[data-content-title]").value.trim(),
-      content: editor.querySelector("[data-content-body]").value.trim(),
-      updated_at: new Date().toISOString()
-    };
-    if (!payload.title) throw new Error("Judul halaman wajib diisi.");
-    const { error } = await supabase.from("site_pages").update(payload).eq("slug", slug);
-    if (error) throw error;
-    contentPages = contentPages.map(item => item.slug === slug ? { ...item, ...payload } : item);
-    msg("Konten halaman berhasil disimpan.", "success");
-  } catch (error) {
-    msg("Gagal menyimpan halaman: " + error.message, "error");
-  } finally {
-    button.disabled = false;
-  }
+    const title=$('#websitePageTitle').value.trim();if(!title)throw new Error('Judul halaman wajib diisi.');
+    const blocks=pageEditorBlocks.map(({id,...block})=>block);
+    const payload={title,content_blocks:blocks,content:'',active:$('#websitePageActive').checked,updated_at:new Date().toISOString()};
+    const {error}=await supabase.from('site_pages').update(payload).eq('slug',activePageSlug);if(error)throw error;
+    contentPages=contentPages.map(item=>item.slug===activePageSlug?{...item,...payload}:item);
+    msg('Halaman berhasil disimpan.','success');
+  } catch(error){msg('Gagal menyimpan halaman: '+error.message,'error');}
+  finally{button.disabled=false;}
 }
 
 function renderSettingsPreview() {
@@ -1933,6 +2090,9 @@ async function renderPage() {
   if (page === "analytics") {
     await Promise.all([loadProducts(), loadOrders(), loadSettings(), loadAnalyticsEvents()]);
     renderAnalyticsPage();
+  } else if (page === "websitePages") {
+    await loadContentPages();
+    renderWebsitePagesPage();
   } else if (page === "apparelTypes") {
     await Promise.all([loadProducts(), loadOrders(), loadApparelTypes()]);
     renderApparelTypesPage();
@@ -1950,7 +2110,7 @@ async function renderPage() {
     await Promise.all([loadOrders(),loadSettings(),loadApparelTypes()]);
     renderOrdersPage("apparel");
   } else {
-    await Promise.all([loadSettings(), loadContentPages(), loadHeroSlides()]);
+    await Promise.all([loadSettings(), loadHeroSlides()]);
     renderSettingsPage();
   }
 }

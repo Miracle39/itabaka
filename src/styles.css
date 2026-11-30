@@ -21,7 +21,12 @@ button,input,select,textarea{font:inherit}button{cursor:pointer}
 .search{max-width:320px}
 @media(max-width:800px){.admin-grid,.stat-grid{grid-template-columns:1fr}.search{max-width:none;width:100%}}
 .size-picker{display:block;font-weight:800;margin:10px 0 12px}
-.size-picker select{margin-top:6px}
+.size-picker-label{display:block;margin-bottom:7px}
+.size-options{display:flex;flex-wrap:wrap;gap:7px}
+.size-option{min-width:42px;padding:9px 12px;border:1px solid #d9dee4;border-radius:8px;background:#fff;color:inherit;font:inherit;font-size:13px;font-weight:800;cursor:pointer;transition:background .18s,border-color .18s,color .18s}
+.size-option.selected{background:#17191d;border-color:#17191d;color:#fff}
+.size-option:disabled{opacity:.35;cursor:not-allowed;text-decoration:line-through}
+.size-stock-info{margin:8px 0 0;color:#747b84;font-size:12px;font-weight:600}
 
 
 /* Customer cart + staged checkout */
@@ -825,3 +830,228 @@ html {
 .hero-store-content,.hero-store-index{z-index:2}
 .hero-slide-content-change{animation:heroSlideContent .7s cubic-bezier(.2,.65,.3,1) both}
 @media(prefers-reduced-motion:reduce){.hero-store-bg{transition:none}.hero-slide-content-change{animation:none}}
+
+/* Rich information page content */
+.info-page-content{display:flex;flex-direction:column;gap:30px;margin-top:26px;line-height:1.75}.info-block-text{max-width:900px;font-size:16px;color:#4e5660}.info-block-text h3,.info-block-image-text h3{margin:0 0 12px;color:#171b20;font-size:clamp(21px,3vw,30px);line-height:1.2}.info-block-image,.info-block-banner{margin:0}.info-block-image img{display:block;width:min(100%,1000px);max-height:620px;object-fit:contain;margin:0 auto;border-radius:14px}.info-block-banner img{display:block;width:100%;max-height:560px;object-fit:cover;border-radius:16px}.info-block-image figcaption,.info-block-banner figcaption{margin-top:9px;text-align:center;color:#747b84;font-size:13px}.info-block-image-text{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,54px);align-items:center}.info-block-image-text.image-right img{order:2}.info-block-image-text img{display:block;width:100%;max-height:560px;object-fit:cover;border-radius:14px}.info-block-image-text p{margin:0;color:#4e5660;white-space:normal}.info-block-gallery{display:grid;grid-template-columns:repeat(var(--gallery-columns,3),minmax(0,1fr));gap:12px}.info-block-gallery img{display:block;width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:12px}.info-block-video{width:100%;max-width:900px;margin:0 auto}.info-block-video iframe{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:14px;background:#111}.info-block-video p{margin:8px 0 0;color:#747b84;font-size:13px}
+@media(max-width:700px){.info-block-image-text{grid-template-columns:1fr}.info-block-image-text.image-right img{order:0}.info-block-gallery{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.info-page-content{gap:22px}}
+
+
+/* =========================================
+   CUSTOMER WEBSITE - UNIFIED CANVAS WIDTH
+   Samakan lebar halaman dengan katalog produk
+========================================= */
+
+:root {
+  --storefront-gutter: clamp(14px, 1.6vw, 30px);
+  --storefront-content-width: 1660px;
+}
+
+/* Products */
+#products.container {
+  width: 100%;
+  max-width: none;
+  padding-left: var(--storefront-gutter);
+  padding-right: var(--storefront-gutter);
+}
+
+/* Home sections */
+.home-section.container,
+.about-home.container {
+  width: 100%;
+  max-width: none;
+  padding-left: var(--storefront-gutter);
+  padding-right: var(--storefront-gutter);
+}
+
+/* Keep home content aligned with product grid */
+.home-section.container > *,
+.about-home.container > * {
+  max-width: var(--storefront-content-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* Information pages */
+.route-info-page.container {
+  width: 100%;
+  max-width: none;
+  padding-left: var(--storefront-gutter);
+  padding-right: var(--storefront-gutter);
+}
+
+.route-info-page.container > * {
+  max-width: var(--storefront-content-width);
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* Design, Print & Wrap banner */
+.service-promo.container {
+  width: calc(100% - 2 * var(--storefront-gutter));
+  max-width: none;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* Hero banner */
+.hero-store {
+  width: calc(100% - 2 * var(--storefront-gutter));
+  max-width: none;
+}
+
+/* Header alignment */
+.topbar {
+  padding-left: var(--storefront-gutter);
+  padding-right: var(--storefront-gutter);
+}
+
+/* Footer alignment */
+.footer {
+  padding-left: var(--storefront-gutter);
+  padding-right: var(--storefront-gutter);
+}
+
+/* Mobile */
+@media (max-width: 800px) {
+  .home-section.container,
+  .about-home.container,
+  .route-info-page.container {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}
+
+/* Hero Banner - rasio 16:6 */
+.hero-store {
+  aspect-ratio: 8 / 3;
+  height: auto;
+  min-height: 0;
+}
+
+/* Tablet dan mobile */
+@media (max-width: 800px) {
+  .hero-store {
+    aspect-ratio: auto;
+    min-height: clamp(340px, 55vw, 460px);
+  }
+}
+
+/* Mobile kecil */
+@media (max-width: 480px) {
+  .hero-store {
+    min-height: 390px;
+  }
+}
+
+/* About Itabaka - match the Design, Print & Wrap Services banner */
+.about-home.service-promo {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 28px;
+  padding: clamp(28px, 5vw, 58px);
+  background: #e9e6df;
+  margin-top: 70px;
+  margin-bottom: 70px;
+}
+
+.about-home.service-promo h2 {
+  font-size: clamp(27px, 4vw, 42px);
+  letter-spacing: -.04em;
+  margin: 6px 0 10px;
+  text-align: left;
+}
+
+.about-home.service-promo p:not(.eyebrow) {
+  color: #666;
+  max-width: none;
+  line-height: normal;
+  margin: 0;
+}
+
+.about-home.service-promo > div {
+  max-width: none;
+  margin: 0;
+}
+
+.about-home.service-promo > a {
+  white-space: nowrap;
+  text-decoration: none;
+  border-radius: 0;
+  padding: 13px 17px;
+  margin: 0;
+}
+
+@media (max-width: 800px) {
+  .about-home.service-promo {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .about-home.service-promo > a {
+    width: 100%;
+    text-align: center;
+  }
+}
+
+
+/* Product cards: compact spacing with aligned product information. */
+.product-card {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.product-card > .product-image {
+  flex: 0 0 auto;
+}
+
+.product-card > .product-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Judul selalu menyediakan ruang untuk 2 baris. */
+.product-card .product-body > h3 {
+  min-height: 2.7em;
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  margin: 7px 0 4px;
+}
+
+/* Deskripsi cukup 1 baris. */
+.product-card .product-body > h3 + p.muted {
+  min-height: 1.4em;
+  max-height: 1.4em;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+  margin: 0 0 9px;
+}
+
+/* Jika tidak ada deskripsi, tetap sisakan ruang 1 baris. */
+.product-card .product-body > h3:not(:has(+ p.muted)) {
+  margin-bottom: calc(1.4em + 9px);
+}
+
+/* Harga dan stok lebih rapat. */
+.product-card .product-body > .price {
+  margin: 0 0 10px;
+}
+
+.product-card .product-body > .price + p.muted {
+  min-height: 1.2em;
+  line-height: 1.2;
+  margin: 0 0 14px;
+}
+
+/* Tombol tetap di bagian paling bawah. */
+.product-card .product-body > button[data-add] {
+  margin-top: auto;
+}

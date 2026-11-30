@@ -7,6 +7,7 @@ const CART_KEY = "itabaka_cart_v2";
 const SETTINGS_KEY = "itabaka_settings_v1";
 
 let products = [];
+let apparelSizeStocks = [];
 let sitePages = [];
 let heroSlides = [];
 let heroSlideIndex = 0;
@@ -41,6 +42,8 @@ const apparelTypeOf = product => {
   return category === "APPAREL" ? "APPAREL" : null;
 };
 const isApparel = product => Boolean(apparelTypeOf(product));
+const sizeHasExtraPrice = size => !["XS", "S", "M", "L"].includes(String(size || "").trim().toUpperCase());
+const apparelExtraPrice = (product, size) => sizeHasExtraPrice(size) ? Number(product?.sizeExtraPrices?.[size] || 0) : 0;
 const apparelTypeLabel = type => ({ APPAREL: "Apparel", TSHIRT: "Tshirt", JACKET: "Jacket", HOODIE: "Hoodie" }[type] || (type ? type.charAt(0) + type.slice(1).toLowerCase() : "Apparel"));
 const cartTotal = () => cart.reduce((sum, item) => sum + Number(item.price) * item.qty, 0);
 
@@ -196,13 +199,34 @@ async function loadProducts() {
   }
 
   products = data || [];
+  const [stockResult, priceResult] = await Promise.all([
+    supabase.from("apparel_size_stocks").select("product_id,size,stock"),
+    supabase.from("apparel_size_prices").select("product_id,size,extra_price")
+  ]);
+  if (stockResult.error) { showNotice("Stok ukuran gagal dimuat: " + stockResult.error.message, "error"); return; }
+  if (priceResult.error) { showNotice("Harga tambahan ukuran gagal dimuat: " + priceResult.error.message, "error"); return; }
+  apparelSizeStocks = stockResult.data || [];
+  const sizePrices = priceResult.data || [];
+  products.forEach(product => {
+    product.sizeStocks = Object.fromEntries(apparelSizeStocks.filter(row => row.product_id === product.id).map(row => [row.size, Number(row.stock)]));
+    product.sizeExtraPrices = Object.fromEntries(sizePrices.filter(row => row.product_id === product.id && sizeHasExtraPrice(row.size)).map(row => [row.size, Number(row.extra_price)]));
+  });
+  // Reprice any cart items already saved in this browser session using the selected size.
+  cart = cart.map(item => {
+    const product = products.find(entry => entry.id === item.id);
+    if (!product || !isApparel(product) || !item.size) return item;
+    const extra = apparelExtraPrice(product, item.size);
+    return { ...item, price: Number(product.price || 0) + extra, basePrice: Number(product.price || 0), sizeExtraPrice: extra };
+  });
+  saveCart();
+  renderCart();
   renderHomeSections();
   renderProducts();
 }
 
 async function loadSitePages() {
   const { data, error } = await supabase.from("site_pages")
-    .select("slug,title,content,sort_order")
+    .select("slug,title,content,content_blocks,sort_order")
     .eq("active", true).order("sort_order");
   if (error) {
     console.warn("Halaman informasi belum tersedia:", error.message);
@@ -289,21 +313,39 @@ function renderHomeSections() {
   refreshRevealObserver();
 }
 
+function safeMediaUrl(value) {
+  try { const url=new URL(String(value||''),location.origin); return ['http:','https:'].includes(url.protocol)?url.href:''; } catch { return ''; }
+}
+function renderPageBlock(block) {
+  const text=escapeHtml(block.text||'').replace(/\n/g,'<br>');
+  const heading=block.heading?`<h3>${escapeHtml(block.heading)}</h3>`:'';
+  const url=safeMediaUrl(block.url);
+  if(block.type==='text') return `<div class="info-block info-block-text">${heading}<div>${text}</div></div>`;
+  if(block.type==='image' || block.type==='banner') return url?`<figure class="info-block info-block-${block.type}"><img src="${escapeHtml(url)}" alt="${escapeHtml(block.alt||'')}">${block.caption?`<figcaption>${escapeHtml(block.caption)}</figcaption>`:''}</figure>`:'';
+  if(block.type==='image_text') return url?`<div class="info-block info-block-image-text ${block.position==='right'?'image-right':''}"><img src="${escapeHtml(url)}" alt="${escapeHtml(block.alt||'')}"><div>${heading}<p>${text}</p></div></div>`:'';
+  if(block.type==='gallery') return `<div class="info-block info-block-gallery" style="--gallery-columns:${Math.min(4,Math.max(2,Number(block.columns)||3))}">${(block.images||[]).map(src=>{const safe=safeMediaUrl(src);return safe?`<img src="${escapeHtml(safe)}" alt="Dokumentasi Itabaka" loading="lazy">`:''}).join('')}</div>`;
+  if(block.type==='video') {let embed='';try{const u=new URL(block.url);let id=u.hostname.includes('youtu.be')?u.pathname.slice(1):u.searchParams.get('v');if(id && /^[a-zA-Z0-9_-]{6,20}$/.test(id))embed=`https://www.youtube-nocookie.com/embed/${id}`;}catch{}return embed?`<div class="info-block info-block-video"><iframe src="${embed}" title="${escapeHtml(block.caption||'Video Itabaka')}" loading="lazy" allowfullscreen></iframe>${block.caption?`<p>${escapeHtml(block.caption)}</p>`:''}</div>`:'';}
+  return '';
+}
 function renderSitePages() {
   const host = $("informationPages");
   if (!host) return;
-  host.innerHTML = sitePages.map(page => `
-    <section class="info-page-section container route-info-page" data-route="info" id="page-${escapeHtml(page.slug)}">
-      <p class="eyebrow">ITABAKA INFORMATION</p>
-      <h2>${escapeHtml(page.title)}</h2>
-      <div class="info-page-content">${escapeHtml(page.content || "Informasi akan segera hadir.").replace(/\n/g, "<br>")}</div>
-    </section>`).join("");
+  host.innerHTML = sitePages.map(page => {
+    const blocks=Array.isArray(page.content_blocks)&&page.content_blocks.length?page.content_blocks:[{type:'text',text:page.content||'Informasi akan segera hadir.'}];
+    return `<section class="info-page-section container route-info-page" data-route="info" id="page-${escapeHtml(page.slug)}"><p class="eyebrow">ITABAKA INFORMATION</p><h2>${escapeHtml(page.title)}</h2><div class="info-page-content">${blocks.map(renderPageBlock).join('')}</div></section>`;
+  }).join("");
+  refreshRevealObserver();
 }
 
 function productCard(product) {
-  const outOfStock = product.stock === 0;
-  const noApparelSizes = isApparel(product) && !(product.available_sizes || []).length;
-
+  const apparel = isApparel(product);
+  const sizes = product.available_sizes || [];
+  const noApparelSizes = apparel && !sizes.length;
+  const firstAvailable = sizes.find(size => Number(product.sizeStocks?.[size] || 0) > 0) || sizes[0] || "";
+  const selectedSize = product.selectedSize || firstAvailable;
+  const selectedStock = Number(product.sizeStocks?.[selectedSize] || 0);
+  const selectedPrice = Number(product.price || 0) + apparelExtraPrice(product, selectedSize);
+  const outOfStock = apparel ? selectedStock <= 0 : product.stock === 0;
   return `
     <article class="product-card" data-product-id="${escapeHtml(product.id)}">
       <div class="product-image">
@@ -312,21 +354,13 @@ function productCard(product) {
       <div class="product-body">
         <h3>${escapeHtml(product.name)}</h3>
         ${product.description ? `<p class="muted">${escapeHtml(product.description)}</p>` : ""}
-        <div class="price">${formatRupiah(product.price)}</div>
-        <p class="muted">${outOfStock ? "Stok habis" : product.stock === null ? "Stok tidak dibatasi" : `Stok: ${product.stock}`}</p>
-        ${isApparel(product) ? `
-          <label class="size-picker">
-            Ukuran
-            <select data-size="${product.id}">
-              ${(product.available_sizes || []).length
-                ? product.available_sizes.map(size => `<option value="${escapeHtml(size)}">${escapeHtml(size)}</option>`).join("")
-                : `<option value="">Belum ada ukuran</option>`}
-            </select>
-          </label>` : ""}
-        <button class="primary full ${outOfStock ? "out-of-stock-button" : ""}"
-          type="button" data-add="${product.id}" ${noApparelSizes ? "disabled" : ""}>
-          ${outOfStock ? "Stok Habis" : "Tambah ke Keranjang"}
-        </button>
+        <div class="price" data-size-price="${escapeHtml(product.id)}">${formatRupiah(selectedPrice)}</div>
+        ${apparel ? `
+          <div class="size-picker"><span class="size-picker-label">Ukuran</span>
+            <div class="size-options">${sizes.map(size => { const stock=Number(product.sizeStocks?.[size]||0); return `<button type="button" class="size-option ${size===selectedSize?'selected':''}" data-size-option="${escapeHtml(product.id)}" data-size-value="${escapeHtml(size)}" ${stock<=0?'disabled':''}>${escapeHtml(size)}</button>`; }).join("") || `<span class="muted">Belum ada ukuran</span>`}</div>
+            <p class="size-stock-info" data-size-stock="${escapeHtml(product.id)}">${selectedSize ? `Stok ${escapeHtml(selectedSize)}: ${selectedStock} pcs` : "Pilih ukuran"}</p>
+          </div>` : `<p class="muted">${outOfStock ? "Stok habis" : product.stock === null ? "Stok tidak dibatasi" : `Stok: ${product.stock}`}</p>`}
+        <button class="primary full ${outOfStock ? "out-of-stock-button" : ""}" type="button" data-add="${product.id}" ${noApparelSizes || outOfStock ? "disabled" : ""}>${outOfStock ? "Stok Habis" : "Tambah ke Keranjang"}</button>
       </div>
     </article>`;
 }
@@ -373,18 +407,20 @@ function renderProducts() {
 function addToCart(product, size = null) {
   if (!product) return;
   if (isApparel(product) && !size) return showFloatingNotice("Pilih ukuran terlebih dahulu.", "error");
-  if (product.stock === 0) return showFloatingNotice("Maaf, stok produk ini sedang habis.", "error");
+  const availableStock = isApparel(product) ? Number(product.sizeStocks?.[size] || 0) : product.stock;
+  if (availableStock === 0) return showFloatingNotice("Maaf, stok ukuran ini sedang habis.", "error");
 
   const cartKey = `${product.id}__${size || ""}`;
   const existing = cart.find(item => item.cartKey === cartKey);
   const nextQty = (existing?.qty || 0) + 1;
 
-  if (product.stock !== null && nextQty > product.stock) {
+  if (availableStock !== null && nextQty > availableStock) {
     return showFloatingNotice("Jumlah di keranjang sudah mencapai batas stok.", "error");
   }
 
+  const itemPrice = Number(product.price || 0) + (isApparel(product) ? apparelExtraPrice(product, size) : 0);
   if (existing) existing.qty = nextQty;
-  else cart.push({ ...product, qty: 1, size, cartKey });
+  else cart.push({ ...product, price: itemPrice, basePrice: Number(product.price || 0), sizeExtraPrice: itemPrice - Number(product.price || 0), qty: 1, size, cartKey });
 
   saveCart();
   renderCart(cartKey);
@@ -400,7 +436,8 @@ function changeQty(cartKey, delta) {
     cart = cart.filter(entry => entry.cartKey !== cartKey);
   } else {
     const product = products.find(entry => entry.id === item.id);
-    if (product?.stock !== null && item.qty > product.stock) item.qty = product.stock;
+    const availableStock = product && isApparel(product) ? Number(product.sizeStocks?.[item.size] || 0) : product?.stock;
+    if (availableStock !== null && availableStock !== undefined && item.qty > availableStock) item.qty = availableStock;
   }
   saveCart();
   renderCart();
@@ -508,18 +545,18 @@ app.innerHTML = `
       <div class="nav-products-heading"><a href="#products" data-nav-close>Products</a><button class="nav-products-toggle" id="drawerProductsToggle" type="button" aria-label="Tampilkan kategori produk" aria-expanded="false"><span aria-hidden="true">⌄</span></button></div>
       <div id="drawerCategories" class="nav-subcategories" hidden></div>
     </div>
-    <a href="#page-about-us" data-nav-close>Tentang Kami</a>
-    <a href="#page-terms-and-conditions" data-nav-close>Terms and Conditions</a>
-    <a href="#page-itasha-faqs" data-nav-close>Itasha FAQs</a>
     <a href="#page-itazaki-akane-info" data-nav-close>Itazaki Akane Info</a>
+    <a href="#page-itasha-faqs" data-nav-close>Itasha FAQs</a>
     <a href="#page-design-print-and-wrap-services" data-nav-close>Design, Print and Wrap Services</a>
+    <a href="#page-terms-and-conditions" data-nav-close>Terms and Conditions</a>
+    <a href="#page-about-us" data-nav-close>Tentang Kami</a>
   </nav>
-  <p class="nav-drawer-foot">Circle Itabaka · Official Store</p>
+  <p class="nav-drawer-foot">Itabaka · Official Store</p>
 </aside>
 <main>
   <section class="hero hero-store route-home" id="home" data-route="home" data-reveal>
     <div class="hero-store-bg is-visible" aria-hidden="true"></div><div class="hero-store-bg" aria-hidden="true"></div>
-    <div class="hero-store-content"><p class="eyebrow">CIRCLE ITABAKA OFFICIAL STORE</p>
+    <div class="hero-store-content"><p class="eyebrow">ITABAKA OFFICIAL STORE</p>
       <h1 id="heroTitle">Merchandise untuk setiap cerita.</h1>
       <p class="muted" id="heroDescription">Temukan koleksi dan merchandise pilihan dari Itabaka.</p>
       <a class="primary hero-button" href="#products">Explore Products <span aria-hidden="true">↗</span></a>
@@ -553,7 +590,7 @@ app.innerHTML = `
     <div><p class="eyebrow">BEYOND MERCHANDISE</p><h2>Design, Print & Wrap Services</h2><p>Wujudkan ide visualmu bersama layanan kreatif Itabaka.</p></div>
     <a class="secondary" href="#page-design-print-and-wrap-services">Discover Services ↗</a>
   </section>
-  <section class="section container route-home about-home" data-route="home" data-reveal><p class="eyebrow">CIRCLE ITABAKA</p><h2>About Itabaka</h2><p>Kenali Circle Itabaka dan cerita di balik setiap koleksi kami.</p><a class="text-link" href="#page-about-us">Discover Our Story ↗</a></section>
+  <section class="section container route-home about-home service-promo" data-route="home" data-reveal><div><p class="eyebrow">ITABAKA</p><h2>About Itabaka</h2><p>Kenali Itabaka dan cerita di balik setiap koleksi kami.</p></div><a class="secondary" href="#page-about-us">Discover Our Story ↗</a></section>
   <div id="informationPages" class="route-information"></div>
 </main>
 <div id="floatingNotice" class="floating-notice" role="status" aria-live="polite"></div>
@@ -577,11 +614,29 @@ $("productSearch").addEventListener("input", () => {
   }, 650);
 });
 document.addEventListener("click", async event => {
+  const sizeButton = event.target.closest("[data-size-option]");
+  if (sizeButton) {
+    const product = products.find(item => item.id === sizeButton.dataset.sizeOption);
+    if (product) {
+      product.selectedSize = sizeButton.dataset.sizeValue;
+      const card = sizeButton.closest(".product-card");
+      card?.querySelectorAll("[data-size-option]").forEach(button => button.classList.toggle("selected", button === sizeButton));
+      const stock = Number(product.sizeStocks?.[product.selectedSize] || 0);
+      const selectedPrice = Number(product.price || 0) + apparelExtraPrice(product, product.selectedSize);
+      const priceInfo = card?.querySelector(`[data-size-price="${product.id}"]`);
+      if (priceInfo) priceInfo.textContent = formatRupiah(selectedPrice);
+      const info = card?.querySelector(`[data-size-stock="${product.id}"]`);
+      if (info) info.textContent = `Stok ${product.selectedSize}: ${stock} pcs`;
+      const add = card?.querySelector(`[data-add="${product.id}"]`);
+      if (add) { add.disabled = stock <= 0; add.textContent = stock <= 0 ? "Stok Habis" : "Tambah ke Keranjang"; add.classList.toggle("out-of-stock-button", stock <= 0); }
+    }
+    return;
+  }
   const addButton = event.target.closest("[data-add]");
   if (addButton) {
     const product = products.find(item => item.id === addButton.dataset.add);
     const size = isApparel(product)
-      ? document.querySelector(`[data-size="${product.id}"]`)?.value || null
+      ? product?.selectedSize || product?.available_sizes?.find(value => Number(product.sizeStocks?.[value] || 0) > 0) || null
       : null;
     addToCart(product, size);
   }
