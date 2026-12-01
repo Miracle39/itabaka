@@ -260,7 +260,7 @@ function refreshRevealObserver() {
       entry.target.classList.toggle("is-in-view", entry.isIntersecting);
     });
   }, { threshold: 0.12, rootMargin: "-4% 0px -4% 0px" });
-  document.querySelectorAll("[data-reveal], .home-section, .info-page-section, .service-promo").forEach(el => {
+  document.querySelectorAll("[data-reveal], .home-section, .info-page-section, .service-promo, .catalog-group, .info-page-content > *").forEach(el => {
     if (!el.classList.contains("route-hidden")) revealObserver.observe(el);
   });
 }
@@ -575,7 +575,7 @@ app.innerHTML = `
     <div class="section-head"><div><p class="eyebrow">FIND YOUR FAVORITE</p><h2>Explore Categories</h2></div></div>
     <div id="homeCategories" class="category-showcases"></div>
   </section>
-  <section class="section container route-products" id="products" data-route="products">
+  <section class="section container route-products" id="products" data-route="products" data-reveal>
     <div class="section-head"><div><p class="eyebrow">THE COLLECTION</p><h2>Products</h2><p class="muted">Jelajahi semua koleksi Itabaka.</p></div></div>
     <div id="notice"></div>
     <label class="product-search-wrap" for="productSearch"><span>Cari Produk</span>

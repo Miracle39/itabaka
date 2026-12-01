@@ -1055,3 +1055,83 @@ html {
 .product-card .product-body > button[data-add] {
   margin-top: auto;
 }
+
+/* Customer-wide motion completion: products, information blocks, checkout and invoice. */
+#products[data-reveal],
+#products .catalog-group,
+.info-page-content > *,
+.checkout-page-head,
+.checkout-page .stepper,
+.checkout-page-grid > *,
+.invoice-page .invoice,
+.invoice-missing .card {
+  opacity: .18;
+  transform: translateY(18px);
+  transition: opacity .62s ease, transform .62s cubic-bezier(.2,.65,.3,1);
+  will-change: opacity, transform;
+}
+#products[data-reveal].is-in-view,
+#products .catalog-group.is-in-view,
+.info-page-content > *.is-in-view,
+.checkout-page-head,
+.checkout-page .stepper,
+.checkout-page-grid > *,
+.invoice-page .invoice,
+.invoice-missing .card {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* A short entrance on standalone customer pages and their active checkout step. */
+.checkout-page-head { animation: customerPageEnter .62s cubic-bezier(.2,.65,.3,1) both; }
+.checkout-page .stepper { animation: customerPageEnter .68s .06s cubic-bezier(.2,.65,.3,1) both; }
+.checkout-page-grid > * { animation: customerPageEnter .72s .12s cubic-bezier(.2,.65,.3,1) both; }
+.checkout-step-panel:not(.hidden) { animation: checkoutStepEnter .38s cubic-bezier(.2,.65,.3,1) both; }
+.invoice-page .invoice, .invoice-missing .card { animation: customerPageEnter .7s cubic-bezier(.2,.65,.3,1) both; }
+@keyframes customerPageEnter {
+  from { opacity: 0; transform: translateY(20px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@keyframes checkoutStepEnter {
+  from { opacity: .35; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Product catalogue cards enter gently, without changing grid or card dimensions. */
+#products.is-in-view .product-card,
+#products .catalog-group.is-in-view .product-card {
+  animation: productCardEnter .5s cubic-bezier(.2,.65,.3,1) both;
+}
+#products .product-card:nth-child(2) { animation-delay: .04s; }
+#products .product-card:nth-child(3) { animation-delay: .08s; }
+#products .product-card:nth-child(4) { animation-delay: .12s; }
+#products .product-card:nth-child(5) { animation-delay: .16s; }
+#products .product-card:nth-child(6) { animation-delay: .20s; }
+.info-page-content > *:nth-child(2) { transition-delay: .04s; }
+.info-page-content > *:nth-child(3) { transition-delay: .08s; }
+.info-page-content > *:nth-child(4) { transition-delay: .12s; }
+
+/* Respect accessibility settings and avoid motion during printing. */
+@media (prefers-reduced-motion: reduce) {
+  #products[data-reveal], #products .catalog-group, .info-page-content > *,
+  .checkout-page-head, .checkout-page .stepper, .checkout-page-grid > *,
+  .invoice-page .invoice, .invoice-missing .card {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+    animation: none !important;
+    will-change: auto;
+  }
+  #products.is-in-view .product-card,
+  #products .catalog-group.is-in-view .product-card,
+  .checkout-step-panel:not(.hidden) { animation: none !important; }
+}
+@media print {
+  #products[data-reveal], #products .catalog-group, .info-page-content > *,
+  .checkout-page-head, .checkout-page .stepper, .checkout-page-grid > *,
+  .invoice-page .invoice, .invoice-missing .card {
+    opacity: 1 !important;
+    transform: none !important;
+    animation: none !important;
+  }
+}
