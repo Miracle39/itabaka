@@ -87,6 +87,9 @@ function renderShell() {
   <style>
     .field-feedback{display:block;color:#b91c1c;font-size:12px;font-weight:600;line-height:1.4;margin:5px 0 0}
     .field-feedback.hidden{display:none!important}
+    .shipping-address-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+    .shipping-address-fields label:last-child{grid-column:1 / -1;max-width:220px}
+    @media(max-width:600px){.shipping-address-fields{grid-template-columns:1fr}.shipping-address-fields label:last-child{grid-column:auto;max-width:none}}
     .promo-entry-card{border:1px solid #e6e6e6;border-radius:14px;padding:16px;margin:16px 0;background:#fcfcfc}
     .promo-entry-card h3{margin:0 0 5px;font-size:15px}
     .promo-entry-row{display:flex;gap:9px;margin-top:10px}
@@ -153,7 +156,20 @@ function renderShell() {
             </label>
 
             <div id="addressFieldWrap" class="hidden">
-              <label>Alamat Pengiriman<textarea id="customerAddress" maxlength="500" rows="5" autocomplete="street-address" placeholder="Alamat lengkap untuk pengiriman"></textarea></label>
+              <label>Alamat Lengkap
+                <textarea id="customerAddress" maxlength="300" rows="4" autocomplete="street-address" placeholder="Nama jalan, nomor rumah, RT/RW, kelurahan, kecamatan, patokan"></textarea>
+              </label>
+              <div class="shipping-address-fields">
+                <label>Kota / Kabupaten
+                  <input id="customerCity" type="text" maxlength="60" autocomplete="address-level2" placeholder="Contoh: Bandung">
+                </label>
+                <label>Provinsi
+                  <input id="customerProvince" type="text" maxlength="60" autocomplete="address-level1" placeholder="Contoh: Jawa Barat">
+                </label>
+                <label>Kode Pos
+                  <input id="customerPostalCode" type="text" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" autocomplete="postal-code" placeholder="5 digit kode pos">
+                </label>
+              </div>
             </div>
 
             <div class="step-actions end">
@@ -235,6 +251,9 @@ function restoreDraft() {
   $("customerPhone").value = draft.customerPhone || "";
   $("deliveryMethod").value = draft.deliveryMethod || "BOOTH_CF24";
   $("customerAddress").value = draft.customerAddress || "";
+  $("customerCity").value = draft.customerCity || "";
+  $("customerProvince").value = draft.customerProvince || "";
+  $("customerPostalCode").value = draft.customerPostalCode || "";
   $("paymentPlan").value = "FULL";
   $("paymentMethod").value = draft.paymentMethod || "QRIS";
   $("promoCode").value = draft.promoCode || "";
@@ -247,6 +266,9 @@ function saveDraft() {
     customerPhone: $("customerPhone").value,
     deliveryMethod: $("deliveryMethod").value,
     customerAddress: $("customerAddress").value,
+    customerCity: $("customerCity").value,
+    customerProvince: $("customerProvince").value,
+    customerPostalCode: $("customerPostalCode").value,
     paymentPlan: "FULL",
     paymentMethod: $("paymentMethod").value,
     promoCode: $("promoCode")?.value || ""
@@ -321,6 +343,9 @@ function validateCustomerData() {
   const phone = $("customerPhone").value.trim();
   const method = $("deliveryMethod").value;
   const address = $("customerAddress").value.trim();
+  const city = $("customerCity").value.trim();
+  const province = $("customerProvince").value.trim();
+  const postalCode = $("customerPostalCode").value.trim();
 
   if (!name) {
     setFieldFeedback("customerNameFeedback", "Nama wajib diisi.");
@@ -343,7 +368,12 @@ function validateCustomerData() {
     return "Nomor HP harus 8–15 digit angka.";
   }
   setFieldFeedback("customerPhoneFeedback", "");
-  if (method === "SHIP_TO_ADDRESS" && !address) return "Alamat pengiriman wajib diisi.";
+  if (method === "SHIP_TO_ADDRESS") {
+    if (!address) return "Alamat lengkap wajib diisi.";
+    if (!city) return "Kota atau Kabupaten wajib diisi.";
+    if (!province) return "Provinsi wajib diisi.";
+    if (!/^[0-9]{5}$/.test(postalCode)) return "Kode Pos harus terdiri dari 5 digit angka.";
+  }
   return "";
 }
 
@@ -401,8 +431,10 @@ function renderPaymentInfo() {
 function syncDeliveryMethod() {
   const shipping = $("deliveryMethod").value === "SHIP_TO_ADDRESS";
   $("addressFieldWrap").classList.toggle("hidden", !shipping);
-  $("customerAddress").required = shipping;
-  if (!shipping) $("customerAddress").value = "";
+  ["customerAddress", "customerCity", "customerProvince", "customerPostalCode"].forEach(id => {
+    $(id).required = shipping;
+    if (!shipping) $(id).value = "";
+  });
 }
 
 function previewProof() {
@@ -802,13 +834,21 @@ async function submitOrder(event) {
 
   const deliveryMethod = $("deliveryMethod").value;
   const address = $("customerAddress").value.trim();
+  const city = $("customerCity").value.trim();
+  const province = $("customerProvince").value.trim();
+  const postalCode = $("customerPostalCode").value.trim();
+  // Keep the complete shipping address in the existing orders.customer_address field.
+  // The combined value stays below the database's 500-character limit.
+  const fullShippingAddress = deliveryMethod === "SHIP_TO_ADDRESS"
+    ? `Alamat: ${address} | Kota/Kabupaten: ${city} | Provinsi: ${province} | Kode Pos: ${postalCode}`
+    : null;
 
   let data;
   try {
     const result = await supabase.rpc("create_public_order", {
       p_customer_name: $("customerName").value.trim(),
       p_customer_email: $("customerEmail").value.trim(),
-      p_customer_address: deliveryMethod === "SHIP_TO_ADDRESS" ? address : null,
+      p_customer_address: fullShippingAddress,
       p_customer_phone: $("customerPhone").value.trim(),
       p_delivery_method: deliveryMethod,
       p_payment_plan: "FULL",
@@ -911,8 +951,14 @@ function bindEvents() {
     saveDraft();
   });
 
-  ["customerEmail", "customerAddress"].forEach(id => {
+  ["customerEmail", "customerAddress", "customerCity", "customerProvince"].forEach(id => {
     $(id).addEventListener("input", saveDraft);
+  });
+
+  $("customerPostalCode").addEventListener("input", () => {
+    const input = $("customerPostalCode");
+    input.value = input.value.replace(/[^0-9]/g, "").slice(0, 5);
+    saveDraft();
   });
 
   $("customerName").addEventListener("input", () => {

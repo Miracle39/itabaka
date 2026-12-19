@@ -6,6 +6,66 @@ const app = document.querySelector("#app");
 const $ = (selector) => document.querySelector(selector);
 let members = [];
 let editingId = null;
+let promoDraftUserId = null;
+
+const PROMO_DRAFT_PREFIX = "itabaka-admin-draft-v1";
+function promoDraftKey() {
+  return promoDraftUserId ? `${PROMO_DRAFT_PREFIX}:${promoDraftUserId}:promoMember:default` : null;
+}
+function readPromoDraft() {
+  const key = promoDraftKey();
+  if (!key) return null;
+  try {
+    const envelope = JSON.parse(localStorage.getItem(key) || "null");
+    if (!envelope || Date.now() - Number(envelope.savedAt || 0) > 30 * 24 * 60 * 60 * 1000) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return envelope.data || null;
+  } catch (error) {
+    console.warn("Tidak dapat membaca draft Promo Member:", error);
+    return null;
+  }
+}
+function savePromoDraft() {
+  const key = promoDraftKey();
+  if (!key || !$("#promoForm")) return;
+  const data = {
+    editingId,
+    memberName: $("#memberName").value,
+    plateCode: $("#plateCode").value,
+    discountType: $("#discountType").value,
+    discountValue: $("#discountValue").value,
+    memberActive: $("#memberActive").value
+  };
+  try { localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data })); }
+  catch (error) { console.warn("Tidak dapat menyimpan draft Promo Member:", error); }
+}
+function clearPromoDraft() {
+  const key = promoDraftKey();
+  if (key) { try { localStorage.removeItem(key); } catch (error) { console.warn(error); } }
+}
+function restorePromoDraft() {
+  const draft = readPromoDraft();
+  if (!draft || !$("#promoForm")) return;
+  if (draft.editingId) {
+    if (!members.some(member => member.id === draft.editingId)) {
+      clearPromoDraft();
+      return;
+    }
+    editMember(draft.editingId);
+  }
+  editingId = draft.editingId || null;
+  $("#promoFormTitle").textContent = editingId ? "Edit Member" : "Tambah Member";
+  $("#memberName").value = draft.memberName || "";
+  $("#plateCode").value = draft.plateCode || "";
+  $("#discountType").value = draft.discountType || "PERCENT";
+  $("#discountValue").value = formatDiscountInput(draft.discountValue || "", draft.discountType || "PERCENT");
+  $("#memberActive").value = draft.memberActive || "true";
+  $("#cancelEdit").hidden = !editingId;
+  updateDiscountHint();
+  savePromoDraft();
+}
 
 function message(text, type = "") {
   const el = $("#pageMessage");
@@ -195,10 +255,12 @@ function editMember(id) {
   $("#memberActive").value = String(m.is_active);
   $("#cancelEdit").hidden = false;
   updateDiscountHint();
+  savePromoDraft();
   window.scrollTo({top:0,behavior:"smooth"});
 }
 
 function resetForm() {
+  clearPromoDraft();
   editingId = null;
   $("#promoForm").reset();
   $("#promoFormTitle").textContent = "Tambah Member";
@@ -265,10 +327,20 @@ async function deleteMember(id) {
 
 async function boot() {
   const session = await getAdminSession();
-  if (!session) return loginView();
+  if (!session) { promoDraftUserId = null; return loginView(); }
+  promoDraftUserId = session.user.id;
   shell(session);
   await loadMembers();
+  restorePromoDraft();
 }
+
+document.addEventListener("input", event => {
+  if (event.target?.closest?.("#promoForm")) savePromoDraft();
+});
+document.addEventListener("change", event => {
+  if (event.target?.closest?.("#promoForm")) savePromoDraft();
+});
+window.addEventListener("pagehide", savePromoDraft);
 
 supabase.auth.onAuthStateChange(() => { boot(); });
 boot();

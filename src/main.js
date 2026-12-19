@@ -188,7 +188,7 @@ function renderHeroSlider() {
 async function loadProducts() {
   const { data, error } = await supabase
     .from("products")
-    .select("id,code,name,description,price,image_url,stock,category,apparel_type,available_sizes,featured,created_at")
+    .select("id,code,name,description,detail_description,gallery_images,price,image_url,stock,category,apparel_type,available_sizes,featured,created_at")
     .eq("active", true)
     .order("sort_order")
     .order("name");
@@ -238,7 +238,9 @@ async function loadSitePages() {
 function renderRoute() {
   const hash = decodeURIComponent(location.hash.replace(/^#/, ""));
   const infoId = hash.startsWith("page-") ? hash : null;
-  const route = infoId ? "info" : (hash === "products" ? "products" : "home");
+  const productMatch = hash.match(/^product\/(.+)$/);
+  const productId = productMatch ? productMatch[1] : null;
+  const route = infoId ? "info" : productId ? "detail" : (hash === "products" ? "products" : "home");
   document.querySelectorAll("main > [data-route]").forEach(section => {
     const show = section.dataset.route === route && (route !== "info" || section.id === infoId);
     section.classList.toggle("route-hidden", !show);
@@ -246,8 +248,8 @@ function renderRoute() {
   document.querySelectorAll("#informationPages .route-info-page").forEach(section => {
     section.classList.toggle("route-hidden", !(route === "info" && section.id === infoId));
   });
-  if (route === "products") window.scrollTo({ top: 0, behavior: "auto" });
-  else window.scrollTo({ top: 0, behavior: "auto" });
+  if (route === "detail") renderProductDetail(productId);
+  window.scrollTo({ top: 0, behavior: "auto" });
   refreshRevealObserver();
 }
 
@@ -348,11 +350,11 @@ function productCard(product) {
   const outOfStock = apparel ? selectedStock <= 0 : product.stock === 0;
   return `
     <article class="product-card" data-product-id="${escapeHtml(product.id)}">
-      <div class="product-image">
-        ${product.image_url ? `<img src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)}">` : "IMAGE"}
-      </div>
+      <a class="product-image product-image-link" href="#product/${encodeURIComponent(product.id)}" data-product-detail-link aria-label="Lihat detail ${escapeHtml(product.name)}">
+        ${product.image_url ? `<img src="${escapeHtml(product.image_url)}" alt="${escapeHtml(product.name)}" loading="lazy">` : "IMAGE"}
+      </a>
       <div class="product-body">
-        <h3>${escapeHtml(product.name)}</h3>
+        <h3><a class="product-title-link" href="#product/${encodeURIComponent(product.id)}" data-product-detail-link>${escapeHtml(product.name)}</a></h3>
         ${product.description ? `<p class="muted">${escapeHtml(product.description)}</p>` : ""}
         <div class="price" data-size-price="${escapeHtml(product.id)}">${formatRupiah(selectedPrice)}</div>
         ${apparel ? `
@@ -363,6 +365,57 @@ function productCard(product) {
         <button class="primary full ${outOfStock ? "out-of-stock-button" : ""}" type="button" data-add="${product.id}" ${noApparelSizes || outOfStock ? "disabled" : ""}>${outOfStock ? "Stok Habis" : "Tambah ke Keranjang"}</button>
       </div>
     </article>`;
+}
+
+function productAvailableStock(product, size = null) {
+  return isApparel(product) ? Number(product.sizeStocks?.[size] || 0) : product.stock;
+}
+
+function renderProductDetail(productId) {
+  const host = $("productDetailPage");
+  if (!host) return;
+  const product = products.find(item => String(item.id) === String(productId));
+  if (!product) {
+    host.innerHTML = `<div class="product-detail-not-found"><p class="eyebrow">PRODUCT DETAIL</p><h1>Produk tidak ditemukan</h1><p class="muted">Produk mungkin sudah tidak aktif atau tautannya tidak tersedia.</p><a class="primary" href="#products">Kembali ke Produk</a></div>`;
+    return;
+  }
+
+  const apparel = isApparel(product);
+  const sizes = apparel ? (product.available_sizes || []) : [];
+  const firstAvailable = sizes.find(size => Number(product.sizeStocks?.[size] || 0) > 0) || sizes[0] || "";
+  const selectedSize = apparel ? (sizes.includes(product.selectedSize) ? product.selectedSize : firstAvailable) : null;
+  if (apparel) product.selectedSize = selectedSize;
+  const availableStock = productAvailableStock(product, selectedSize);
+  const selectedPrice = Number(product.price || 0) + (apparel ? apparelExtraPrice(product, selectedSize) : 0);
+  const unavailable = apparel ? (!sizes.length || availableStock <= 0) : product.stock === 0;
+  const gallery = [product.image_url, ...(Array.isArray(product.gallery_images) ? product.gallery_images : [])]
+    .map(safeMediaUrl).filter(Boolean);
+  const detailText = String(product.detail_description || product.description || "Informasi detail produk akan segera ditambahkan.");
+  const stockText = apparel
+    ? (selectedSize ? `Stok ukuran ${escapeHtml(selectedSize)}: ${availableStock} pcs` : "Pilih ukuran terlebih dahulu")
+    : (product.stock === null || product.stock === undefined ? "Stok tidak dibatasi" : `Stok tersedia: ${product.stock} pcs`);
+  const maxAttr = availableStock === null || availableStock === undefined ? "" : `max="${Math.max(0, Number(availableStock))}"`;
+
+  host.innerHTML = `
+    <div class="product-detail-toolbar"><a class="product-detail-back" href="#products">← Kembali ke Produk</a><span class="eyebrow">ITABAKA COLLECTION</span></div>
+    <div class="product-detail-layout">
+      <div class="product-detail-gallery">
+        <div class="product-detail-main-image" id="productDetailMainImageWrap">
+          ${gallery[0] ? `<img id="productDetailMainImage" src="${escapeHtml(gallery[0])}" alt="${escapeHtml(product.name)}">` : `<div class="product-detail-image-placeholder">IMAGE</div>`}
+        </div>
+        ${gallery.length > 1 ? `<div class="product-detail-thumbnails">${gallery.map((url, index) => `<button type="button" class="product-detail-thumb ${index === 0 ? "selected" : ""}" data-detail-thumb="${index}" aria-label="Lihat foto ${index + 1}"><img src="${escapeHtml(url)}" alt="${escapeHtml(product.name)} – foto ${index + 1}" loading="lazy"></button>`).join("")}</div>` : ""}
+      </div>
+      <section class="product-detail-info">
+        <h1>${escapeHtml(product.name)}</h1>
+        <div class="product-detail-price" data-detail-price>${formatRupiah(selectedPrice)}</div>
+        <p class="product-detail-stock" data-detail-stock>${stockText}</p>
+        ${apparel ? `<div class="product-detail-size-picker"><strong>Pilih Ukuran</strong><div class="product-detail-size-options">${sizes.map(size => { const stock = Number(product.sizeStocks?.[size] || 0); return `<button type="button" class="product-detail-size ${size === selectedSize ? "selected" : ""}" data-detail-size="${escapeHtml(size)}" ${stock <= 0 ? "disabled" : ""}>${escapeHtml(size)}</button>`; }).join("") || `<span class="muted">Ukuran belum tersedia.</span>`}</div></div>` : ""}
+        <div class="product-detail-quantity-wrap"><strong>Jumlah</strong><div class="product-detail-quantity"><button type="button" data-detail-quantity="-1" aria-label="Kurangi jumlah" ${unavailable ? "disabled" : ""}>−</button><input id="productDetailQuantity" type="number" min="1" ${maxAttr} step="1" value="1" inputmode="numeric" ${unavailable ? "disabled" : ""}><button type="button" data-detail-quantity="1" aria-label="Tambah jumlah" ${unavailable ? "disabled" : ""}>+</button></div></div>
+        <div class="product-detail-actions"><button class="secondary" type="button" data-detail-add ${unavailable ? "disabled" : ""}>Tambah ke Keranjang</button><button class="primary" type="button" data-detail-buy ${unavailable ? "disabled" : ""}>Beli Sekarang</button></div>
+        ${unavailable ? `<p class="product-detail-unavailable">${apparel && !sizes.length ? "Ukuran produk belum diatur." : "Stok produk sedang habis."}</p>` : ""}
+        <div class="product-detail-description"><h2>Detail Produk</h2><div>${escapeHtml(detailText).replace(/\n/g, "<br>")}</div></div>
+      </section>
+    </div>`;
 }
 
 function renderProducts() {
@@ -404,27 +457,36 @@ function renderProducts() {
   }
 }
 
-function addToCart(product, size = null) {
-  if (!product) return;
-  if (isApparel(product) && !size) return showFloatingNotice("Pilih ukuran terlebih dahulu.", "error");
-  const availableStock = isApparel(product) ? Number(product.sizeStocks?.[size] || 0) : product.stock;
-  if (availableStock === 0) return showFloatingNotice("Maaf, stok ukuran ini sedang habis.", "error");
+function addToCart(product, size = null, quantity = 1, options = {}) {
+  if (!product) return false;
+  if (isApparel(product) && !size) {
+    if (options.notify !== false) showFloatingNotice("Pilih ukuran terlebih dahulu.", "error");
+    return false;
+  }
+  const amount = Math.max(1, Math.floor(Number(quantity) || 1));
+  const availableStock = productAvailableStock(product, size);
+  if (availableStock === 0) {
+    if (options.notify !== false) showFloatingNotice("Maaf, stok produk ini sedang habis.", "error");
+    return false;
+  }
 
   const cartKey = `${product.id}__${size || ""}`;
   const existing = cart.find(item => item.cartKey === cartKey);
-  const nextQty = (existing?.qty || 0) + 1;
+  const nextQty = (existing?.qty || 0) + amount;
 
-  if (availableStock !== null && nextQty > availableStock) {
-    return showFloatingNotice("Jumlah di keranjang sudah mencapai batas stok.", "error");
+  if (availableStock !== null && availableStock !== undefined && nextQty > availableStock) {
+    if (options.notify !== false) showFloatingNotice("Jumlah di keranjang sudah mencapai batas stok.", "error");
+    return false;
   }
 
   const itemPrice = Number(product.price || 0) + (isApparel(product) ? apparelExtraPrice(product, size) : 0);
   if (existing) existing.qty = nextQty;
-  else cart.push({ ...product, price: itemPrice, basePrice: Number(product.price || 0), sizeExtraPrice: itemPrice - Number(product.price || 0), qty: 1, size, cartKey });
+  else cart.push({ ...product, price: itemPrice, basePrice: Number(product.price || 0), sizeExtraPrice: itemPrice - Number(product.price || 0), qty: amount, size, cartKey });
 
   saveCart();
   renderCart(cartKey);
-  showFloatingNotice(`${product.name}${size ? ` (${size})` : ""} berhasil ditambahkan ke keranjang.`, "success");
+  if (options.notify !== false) showFloatingNotice(`${product.name}${size ? ` (${size})` : ""} berhasil ditambahkan ke keranjang.`, "success");
+  return true;
 }
 
 function changeQty(cartKey, delta) {
@@ -515,7 +577,11 @@ function renderCart(addedCartKey = null) {
   });
   $("emptyCartBrowse")?.addEventListener("click", () => {
     closeCart();
-    $("products")?.scrollIntoView({ behavior: "smooth" });
+    if (location.hash !== "#products") {
+      window.location.hash = "products";
+    } else {
+      renderRoute();
+    }
   });
 }
 
@@ -529,11 +595,24 @@ function goToCheckout() {
 app.innerHTML = `
 <header class="topbar">
   <div class="brand-wrap">
-    <button class="brand-menu-button" id="menuToggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false" title="Buka menu navigasi">
-      <span class="brand-menu-logo" aria-hidden="true"><span class="brand" id="siteName">ITABAKA</span></span>
+    <a class="brand-menu-button" href="#home" aria-label="Itabaka — Home">
+      <span class="brand-menu-logo"><span class="brand" id="siteName">ITABAKA</span></span>
       <span class="brand-menu-caption"><span class="muted brand-subtitle" id="siteTitle">Pre-Order CF24</span></span>
+    </a>
+    <button class="mobile-nav-trigger" id="menuToggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false" title="Buka menu navigasi">
+      <span aria-hidden="true"><i></i><i></i><i></i></span>
     </button>
   </div>
+  <nav class="top-nav-links" aria-label="Navigasi utama">
+    <a class="top-nav-link" href="#home">Home</a>
+    <div class="top-nav-products">
+      <a class="top-nav-link top-nav-products-link" href="#products" aria-haspopup="true">Products</a>
+      <div class="top-nav-dropdown" id="topNavCategories" aria-label="Kategori produk"></div>
+    </div>
+    <a class="top-nav-link" href="#page-itazaki-akane-info">Itazaki Akane Info</a>
+    <a class="top-nav-link" href="#page-itasha-faqs">Itasha FAQs</a>
+    <a class="top-nav-link" href="#page-about-us">Tentang Kami</a>
+  </nav>
   <div class="catalog-header-actions"><button class="secondary cart-trigger" id="cartButton" type="button">Keranjang <span id="cartCount">0</span></button></div>
 </header>
 <div class="nav-drawer-backdrop hidden" id="navBackdrop"></div>
@@ -547,8 +626,6 @@ app.innerHTML = `
     </div>
     <a href="#page-itazaki-akane-info" data-nav-close>Itazaki Akane Info</a>
     <a href="#page-itasha-faqs" data-nav-close>Itasha FAQs</a>
-    <a href="#page-design-print-and-wrap-services" data-nav-close>Design, Print and Wrap Services</a>
-    <a href="#page-terms-and-conditions" data-nav-close>Terms and Conditions</a>
     <a href="#page-about-us" data-nav-close>Tentang Kami</a>
   </nav>
   <p class="nav-drawer-foot">Itabaka · Official Store</p>
@@ -591,6 +668,7 @@ app.innerHTML = `
     <a class="secondary" href="#page-design-print-and-wrap-services">Discover Services ↗</a>
   </section>
   <section class="section container route-home about-home service-promo" data-route="home" data-reveal><div><p class="eyebrow">ITABAKA</p><h2>About Itabaka</h2><p>Kenali Itabaka dan cerita di balik setiap koleksi kami.</p></div><a class="secondary" href="#page-about-us">Discover Our Story ↗</a></section>
+  <section id="productDetailPage" class="product-detail-page route-hidden" data-route="detail" data-reveal aria-live="polite"></section>
   <div id="informationPages" class="route-information"></div>
 </main>
 <div id="floatingNotice" class="floating-notice" role="status" aria-live="polite"></div>
@@ -640,8 +718,64 @@ document.addEventListener("click", async event => {
       : null;
     addToCart(product, size);
   }
+
+  const detailLink = event.target.closest("[data-product-detail-link]");
+  if (detailLink) {
+    const detailCard = detailLink.closest(".product-card[data-product-id]");
+    const productId = detailCard?.dataset.productId || decodeURIComponent(detailLink.getAttribute("href")?.replace(/^#product\//, "") || "");
+    if (productId) supabase.from("product_view_events").insert({ product_id: productId, search_term: ($("productSearch")?.value || "").trim().slice(0, 120) || null });
+  }
+
+  const detailSize = event.target.closest("[data-detail-size]");
+  if (detailSize) {
+    const product = products.find(item => String(item.id) === String(decodeURIComponent(location.hash.replace(/^#product\//, ""))));
+    if (product) { product.selectedSize = detailSize.dataset.detailSize; renderProductDetail(product.id); }
+    return;
+  }
+
+  const detailThumb = event.target.closest("[data-detail-thumb]");
+  if (detailThumb) {
+    const galleryProductId = decodeURIComponent(location.hash.replace(/^#product\//, ""));
+    const product = products.find(item => String(item.id) === String(galleryProductId));
+    const gallery = product ? [product.image_url, ...(Array.isArray(product.gallery_images) ? product.gallery_images : [])].map(safeMediaUrl).filter(Boolean) : [];
+    const image = $("productDetailMainImage");
+    const index = Number(detailThumb.dataset.detailThumb);
+    if (image && gallery[index]) image.src = gallery[index];
+    detailThumb.parentElement?.querySelectorAll("[data-detail-thumb]").forEach(button => button.classList.toggle("selected", button === detailThumb));
+    return;
+  }
+
+  const detailQtyButton = event.target.closest("[data-detail-quantity]");
+  if (detailQtyButton) {
+    const input = $("productDetailQuantity");
+    if (!input || input.disabled) return;
+    const max = input.max ? Number(input.max) : Infinity;
+    input.value = String(Math.min(max, Math.max(1, (Number(input.value) || 1) + Number(detailQtyButton.dataset.detailQuantity))));
+    return;
+  }
+
+  const detailAction = event.target.closest("[data-detail-add], [data-detail-buy]");
+  if (detailAction) {
+    const productId = decodeURIComponent(location.hash.replace(/^#product\//, ""));
+    const product = products.find(item => String(item.id) === String(productId));
+    if (!product) return;
+    const size = isApparel(product) ? product.selectedSize || null : null;
+    const quantityInput = $("productDetailQuantity");
+    const quantity = Math.max(1, Math.floor(Number(quantityInput?.value) || 1));
+    if (detailAction.hasAttribute("data-detail-buy")) {
+      const added = addToCart(product, size, quantity, { notify: false });
+      if (added) goToCheckout();
+      else showFloatingNotice("Periksa kembali ukuran, jumlah, dan stok sebelum melanjutkan.", "error");
+    } else {
+      addToCart(product, size, quantity);
+    }
+    return;
+  }
+
   const card = event.target.closest(".product-card[data-product-id]");
   if (card && !event.target.closest("select,button,input,a")) {
+    const product = products.find(item => String(item.id) === String(card.dataset.productId));
+    if (product) location.hash = `product/${encodeURIComponent(product.id)}`;
     await supabase.from("product_view_events").insert({ product_id: card.dataset.productId, search_term: ($("productSearch")?.value || "").trim().slice(0, 120) || null });
   }
 });
@@ -717,6 +851,17 @@ refreshRevealObserver();
 renderCart();
 const drawerCategories = $("drawerCategories");
 if (drawerCategories) drawerCategories.innerHTML = productCategoryEntries().map(item => `<button type="button" data-drawer-category="${escapeHtml(item.key)}">${escapeHtml(item.label)}</button>`).join("");
+const topNavCategories = $("topNavCategories");
+if (topNavCategories) {
+  topNavCategories.innerHTML = productCategoryEntries().map(item => `<button type="button" data-topnav-category="${escapeHtml(item.key)}"><span>${escapeHtml(item.label)}</span><small>${Number(item.count || 0)}</small></button>`).join("");
+  topNavCategories.addEventListener("click", event => {
+    const button = event.target.closest("[data-topnav-category]");
+    if (!button) return;
+    activeCategory = button.dataset.topnavCategory;
+    renderProducts();
+    window.location.hash = "products";
+  });
+}
 
 // Keep the customer navigation comfortable on narrow screens.
 const headerStyle = document.createElement("style");

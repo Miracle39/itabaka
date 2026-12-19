@@ -13,15 +13,64 @@ let heroSlides = [];
 let settings = {};
 let editingProductId = null;
 let currentProductImageUrl = null;
+let currentProductGalleryUrls = [];
 let productImagePreviewObjectUrl = null;
+let productGalleryPreviewObjectUrls = [];
 let ordersPerPage = 10;
 let currentPage = 1;
 let bootBusy = false;
 let analyticsPeriod = "30";
 let analyticsSearchEvents = [];
 let analyticsProductEvents = [];
+let adminDraftUserId = null;
+let productDraftTouched = false;
+let websitePageDraftTouched = false;
+let settingsDraftTouched = false;
 
 const $ = (selector) => document.querySelector(selector);
+
+const ADMIN_DRAFT_PREFIX = "itabaka-admin-draft-v1";
+const ADMIN_DRAFT_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+
+function adminDraftStorageKey(area, scope = "default") {
+  if (!adminDraftUserId) return null;
+  return `${ADMIN_DRAFT_PREFIX}:${adminDraftUserId}:${area}:${scope || "default"}`;
+}
+
+function readAdminDraft(area, scope = "default") {
+  const key = adminDraftStorageKey(area, scope);
+  if (!key) return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const envelope = JSON.parse(raw);
+    if (!envelope || Date.now() - Number(envelope.savedAt || 0) > ADMIN_DRAFT_MAX_AGE) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return envelope.data ?? null;
+  } catch (error) {
+    console.warn("Tidak dapat membaca draft Admin:", error);
+    return null;
+  }
+}
+
+function writeAdminDraft(area, data, scope = "default") {
+  const key = adminDraftStorageKey(area, scope);
+  if (!key) return;
+  try {
+    localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
+  } catch (error) {
+    console.warn("Tidak dapat menyimpan draft Admin:", error);
+    msg("Draft tidak dapat disimpan di browser. Periksa ruang penyimpanan browser.", "error");
+  }
+}
+
+function clearAdminDraft(area, scope = "default") {
+  const key = adminDraftStorageKey(area, scope);
+  if (!key) return;
+  try { localStorage.removeItem(key); } catch (error) { console.warn("Tidak dapat menghapus draft Admin:", error); }
+}
 
 // Format every editable money field as Indonesian thousands groups (100000 -> 100.000).
 // Values are stripped back to digits before being sent to Supabase.
@@ -229,7 +278,7 @@ const apparelSizeHasExtraPrice = size => !["XS", "S", "M", "L"].includes(String(
 
 async function loadProducts() {
   const { data, error } = await supabase.from("products").select(`
-    id,code,name,description,price,image_url,stock,active,sort_order,
+    id,code,name,description,detail_description,gallery_images,price,image_url,stock,active,sort_order,
     category,apparel_type,available_sizes,featured,created_at,updated_at
   `).order("sort_order").order("name");
   if (error) throw error;
@@ -413,8 +462,49 @@ async function loadContentPages() {
   contentPages = data || [];
 }
 
+function captureHeroSlidesDraft() {
+  const editors = [...document.querySelectorAll("[data-hero-slide]")];
+  if (!editors.length) return null;
+  const slides = editors.map(editor => {
+    const id = editor.dataset.heroSlide;
+    const base = heroSlides.find(slide => slide.id === id) || { id };
+    return {
+      ...base,
+      title: editor.querySelector("[data-slide-title]")?.value || "",
+      subtitle: editor.querySelector("[data-slide-subtitle]")?.value || "",
+      button_text: editor.querySelector("[data-slide-button]")?.value || "",
+      button_url: editor.querySelector("[data-slide-url]")?.value || "",
+      sort_order: Math.max(0, Number(editor.querySelector("[data-slide-order]")?.value) || 0),
+      is_active: editor.querySelector("[data-slide-active]")?.checked === true
+    };
+  });
+  return slides;
+}
+
+function saveHeroSlidesDraft() {
+  const slides = captureHeroSlidesDraft();
+  if (slides) writeAdminDraft("heroSlides", { slides });
+}
+
+function applyHeroSlidesDraft() {
+  const draft = readAdminDraft("heroSlides");
+  if (!Array.isArray(draft?.slides)) return false;
+  const byId = new Map(draft.slides.map(slide => [slide.id, slide]));
+  heroSlides = heroSlides.map(slide => byId.has(slide.id) ? { ...slide, ...byId.get(slide.id) } : slide);
+  return true;
+}
+
+function removeHeroSlideFromDraft(id) {
+  const draft = readAdminDraft("heroSlides");
+  if (!Array.isArray(draft?.slides)) return;
+  const remaining = draft.slides.filter(slide => slide.id !== id);
+  if (remaining.length) writeAdminDraft("heroSlides", { slides: remaining });
+  else clearAdminDraft("heroSlides");
+}
+
 async function addHeroSlide() {
   try {
+    saveHeroSlidesDraft();
     const nextOrder = heroSlides.length ? Math.max(...heroSlides.map(slide => Number(slide.sort_order) || 0)) + 1 : 1;
     const { data, error } = await supabase.from("site_hero_slides").insert({ title: "", subtitle: "", sort_order: nextOrder, is_active: false }).select("id,image_url,title,subtitle,button_text,button_url,sort_order,is_active").single();
     if (error) throw error;
@@ -431,6 +521,7 @@ async function deleteHeroSlide(id) {
     const { error } = await supabase.from("site_hero_slides").delete().eq("id", id);
     if (error) throw error;
     heroSlides = heroSlides.filter(item => item.id !== id);
+    removeHeroSlideFromDraft(id);
     renderHeroSlidesEditor();
     msg("Slide berhasil dihapus.", "success");
   } catch (error) { msg("Gagal menghapus slide: " + error.message, "error"); }
@@ -439,6 +530,7 @@ async function deleteHeroSlide(id) {
 function renderHeroSlidesEditor() {
   const target = $("#heroSlidesEditor");
   if (!target) return;
+  applyHeroSlidesDraft();
   target.innerHTML = heroSlides.length ? heroSlides.map((slide, index) => `
     <article class="hero-slide-editor" data-hero-slide="${escapeHtml(slide.id)}">
       <div class="hero-slide-thumb">${slide.image_url ? `<img src="${escapeHtml(slide.image_url)}" alt="Slide ${index + 1}">` : `<span>Belum ada gambar</span>`}</div>
@@ -452,11 +544,16 @@ function renderHeroSlidesEditor() {
       </div>
     </article>`).join("") : `<div class="empty-state">Belum ada slide. Tambahkan gambar pertama untuk mulai membuat slideshow.</div>`;
   $("#addHeroSlide")?.addEventListener("click", addHeroSlide);
+  target.querySelectorAll("[data-slide-title], [data-slide-subtitle], [data-slide-button], [data-slide-url], [data-slide-order], [data-slide-active]").forEach(field => {
+    field.addEventListener("input", saveHeroSlidesDraft);
+    field.addEventListener("change", saveHeroSlidesDraft);
+  });
   target.querySelectorAll("[data-save-slide]").forEach(button => button.addEventListener("click", () => saveHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
   target.querySelectorAll("[data-delete-slide]").forEach(button => button.addEventListener("click", () => deleteHeroSlide(button.closest("[data-hero-slide]").dataset.heroSlide)));
 }
 
 async function saveHeroSlide(id) {
+  saveHeroSlidesDraft();
   const editor = document.querySelector(`[data-hero-slide="${CSS.escape(id)}"]`);
   if (!editor) return;
   const button = editor.querySelector("[data-save-slide]");
@@ -479,6 +576,7 @@ async function saveHeroSlide(id) {
     const { error } = await supabase.from("site_hero_slides").update(payload).eq("id", id);
     if (error) throw error;
     heroSlides = heroSlides.map(slide => slide.id === id ? { ...slide, ...payload } : slide).sort((a,b) => a.sort_order - b.sort_order);
+    removeHeroSlideFromDraft(id);
     renderHeroSlidesEditor();
     msg("Slide berhasil disimpan.", "success");
   } catch (error) { msg("Gagal menyimpan slide: " + error.message, "error"); }
@@ -642,7 +740,8 @@ function renderProductsPage() {
               <select id="pApparelType"></select>
             </label>
           </div>
-          <label>Deskripsi<textarea id="pDescription" rows="4" maxlength="1000"></textarea></label>
+          <label>Deskripsi Singkat <span class="muted">(ditampilkan di kartu produk)</span><textarea id="pDescription" rows="3" maxlength="1000"></textarea></label>
+          <label>Detail Produk / Isi Paket <span class="muted">(ditampilkan di halaman detail produk)</span><textarea id="pDetailDescription" rows="6" maxlength="5000" placeholder="Tuliskan spesifikasi, isi bundle, bahan, ukuran, catatan, atau informasi produk lainnya. Pisahkan poin dengan baris baru."></textarea></label>
           <div class="form-grid two">
             <label>Harga<input id="pPrice" type="text" inputmode="numeric" autocomplete="off" placeholder="Contoh: 100.000" required></label>
             <label id="globalStockField">Stok<input id="pStock" type="number" min="0"></label>
@@ -666,6 +765,13 @@ function renderProductsPage() {
           <div id="productImagePreviewWrap" class="product-image-preview-wrap hidden">
             <span class="product-image-preview-label"></span>
             <div id="productImagePreview" class="product-image-preview"><span>Belum ada foto produk</span></div>
+          </div>
+          <label>Foto Tambahan Galeri <span class="muted">(opsional, pilih beberapa foto sekaligus; maksimal 8 MB per foto)</span>
+            <input id="pGalleryFiles" type="file" accept="image/png,image/jpeg,image/webp" multiple>
+          </label>
+          <div id="productGalleryPreviewWrap" class="product-gallery-preview-wrap hidden">
+            <span class="product-image-preview-label">Galeri produk</span>
+            <div id="productGalleryPreview" class="product-gallery-preview"></div>
           </div>
           <div class="editor-actions">
             <button class="btn primary" type="submit">Simpan Produk</button>
@@ -698,7 +804,17 @@ function renderProductsPage() {
   $("#apparelTypeForm").onsubmit = addApparelType;
   $("#productForm").onsubmit = saveProduct;
   $("#pImageFile")?.addEventListener("change", handleProductImageSelection);
+  $("#pGalleryFiles")?.addEventListener("change", handleProductGallerySelection);
+  $("#productGalleryPreview")?.addEventListener("click", event => {
+    const remove = event.target.closest("[data-gallery-remove]");
+    if (!remove) return;
+    currentProductGalleryUrls.splice(Number(remove.dataset.galleryRemove), 1);
+    renderProductGalleryPreview();
+    productDraftTouched = true;
+    saveProductDraft();
+  });
   renderProductImagePreview(currentProductImageUrl);
+  renderProductGalleryPreview();
   $("#pCategory")?.addEventListener("change", () => {
     if (!editingProductId && $("#pCode")) $("#pCode").value = generateProductCode($("#pCategory").value);
   });
@@ -708,6 +824,7 @@ function renderProductsPage() {
   $("#cancelEdit").onclick = resetProductForm;
   $("#productSearch").oninput = renderCatalogList;
   $("#exportOrders").onclick = exportAllOrders;
+  restoreProductDraft();
   renderCatalogList();
 }
 
@@ -987,6 +1104,7 @@ function editProduct(id) {
   renderApparelTypeOptions(p.apparel_type || (p.category === "JACKET" ? "JACKET" : "TSHIRT"));
   syncApparelTypeField();
   $("#pDescription").value = p.description || "";
+  $("#pDetailDescription").value = p.detail_description || "";
   $("#pPrice").value = formatThousands(p.price ?? "");
   $("#pStock").value = p.stock ?? "";
   $("#pSizes").value = (p.available_sizes || []).join(", ");
@@ -994,23 +1112,35 @@ function editProduct(id) {
   $("#pActive").value = String(p.active);
   $("#pFeatured").checked = p.featured === true;
   currentProductImageUrl = p.image_url || null;
+  currentProductGalleryUrls = Array.isArray(p.gallery_images) ? [...p.gallery_images] : [];
+  $("#pGalleryFiles").value = "";
+  renderProductGalleryPreview();
   $("#productImagePreviewWrap")?.classList.remove("hidden");
   if (productImagePreviewObjectUrl) URL.revokeObjectURL(productImagePreviewObjectUrl);
   productImagePreviewObjectUrl = null;
   $("#pImageFile").value = "";
   renderProductImagePreview(currentProductImageUrl);
   $("#cancelEdit").classList.remove("hidden");
+  productDraftTouched = true;
+  saveProductDraft();
   window.scrollTo({top:0, behavior:"smooth"});
 }
 
 function resetProductForm() {
+  clearAdminDraft("product");
+  productDraftTouched = false;
   editingProductId = null;
   currentProductImageUrl = null;
+  currentProductGalleryUrls = [];
   if (productImagePreviewObjectUrl) URL.revokeObjectURL(productImagePreviewObjectUrl);
   productImagePreviewObjectUrl = null;
+  productGalleryPreviewObjectUrls.forEach(url => URL.revokeObjectURL(url));
+  productGalleryPreviewObjectUrls = [];
   $("#productForm").reset();
   $("#productImagePreviewWrap")?.classList.add("hidden");
+  $("#productGalleryPreviewWrap")?.classList.add("hidden");
   renderProductImagePreview(null);
+  renderProductGalleryPreview();
   $("#pCategory").value = "MERCHANDISE";
   renderApparelTypeOptions();
   syncApparelTypeField();
@@ -1020,6 +1150,77 @@ function resetProductForm() {
   $("#productFormTitle").textContent = "Tambah Produk";
   if (products.length && $("#pCode")) $("#pCode").value = generateProductCode($("#pCategory").value);
   $("#cancelEdit").classList.add("hidden");
+}
+
+function collectProductDraft() {
+  if (!$("#productForm")) return null;
+  const sizeStocks = Object.fromEntries([...document.querySelectorAll("[data-apparel-stock]")].map(input => [input.dataset.apparelStock, input.value]));
+  const sizeExtraPrices = Object.fromEntries([...document.querySelectorAll("[data-apparel-extra-price]")].map(input => [input.dataset.apparelExtraPrice, input.value]));
+  return {
+    editingProductId,
+    currentProductImageUrl,
+    code: $("#pCode")?.value || "",
+    name: $("#pName")?.value || "",
+    category: $("#pCategory")?.value || "MERCHANDISE",
+    apparelType: $("#pApparelType")?.value || "",
+    description: $("#pDescription")?.value || "",
+    detailDescription: $("#pDetailDescription")?.value || "",
+    galleryImages: [...currentProductGalleryUrls],
+    price: $("#pPrice")?.value || "",
+    stock: $("#pStock")?.value || "",
+    sizes: $("#pSizes")?.value || "",
+    sizeStocks,
+    sizeExtraPrices,
+    active: $("#pActive")?.value || "true",
+    featured: $("#pFeatured")?.checked === true
+  };
+}
+
+function saveProductDraft() {
+  if (!productDraftTouched && !editingProductId) return;
+  const draft = collectProductDraft();
+  if (draft) writeAdminDraft("product", draft);
+}
+
+function restoreProductDraft() {
+  const draft = readAdminDraft("product");
+  if (!draft || !$("#productForm")) return;
+  if (draft.editingProductId) {
+    if (!products.some(product => product.id === draft.editingProductId)) {
+      clearAdminDraft("product");
+      return;
+    }
+    editProduct(draft.editingProductId);
+  } else {
+    editingProductId = null;
+    $("#productFormTitle").textContent = "Tambah Produk";
+    $("#cancelEdit")?.classList.add("hidden");
+  }
+
+  $("#pCode").value = draft.code || $("#pCode").value || "";
+  $("#pName").value = draft.name || "";
+  $("#pCategory").value = draft.category || "MERCHANDISE";
+  renderApparelTypeOptions(draft.apparelType || null);
+  if (draft.apparelType) $("#pApparelType").value = draft.apparelType;
+  syncApparelTypeField();
+  $("#pDescription").value = draft.description || "";
+  $("#pDetailDescription").value = draft.detailDescription || "";
+  currentProductGalleryUrls = Array.isArray(draft.galleryImages) ? [...draft.galleryImages] : currentProductGalleryUrls;
+  $("#pGalleryFiles").value = "";
+  renderProductGalleryPreview();
+  $("#pPrice").value = formatThousands(draft.price || "");
+  $("#pStock").value = draft.stock ?? "";
+  $("#pSizes").value = draft.sizes || "";
+  renderApparelSizeStockInputs({ ...(draft.sizeStocks || {}), prices: draft.sizeExtraPrices || {} });
+  $("#pActive").value = draft.active || "true";
+  $("#pFeatured").checked = draft.featured === true;
+  currentProductImageUrl = draft.currentProductImageUrl || null;
+  $("#productImagePreviewWrap")?.classList.toggle("hidden", !currentProductImageUrl);
+  $("#pImageFile").value = "";
+  renderProductImagePreview(currentProductImageUrl);
+  if (draft.editingProductId) $("#cancelEdit")?.classList.remove("hidden");
+  productDraftTouched = true;
+  saveProductDraft();
 }
 
 function renderProductImagePreview(url) {
@@ -1062,6 +1263,41 @@ function handleProductImageSelection(event) {
   productImagePreviewObjectUrl = URL.createObjectURL(file);
   $("#productImagePreviewWrap")?.classList.remove("hidden");
   renderProductImagePreview(productImagePreviewObjectUrl);
+}
+
+function renderProductGalleryPreview() {
+  const wrap = $("#productGalleryPreviewWrap");
+  const host = $("#productGalleryPreview");
+  if (!wrap || !host) return;
+  productGalleryPreviewObjectUrls.forEach(url => URL.revokeObjectURL(url));
+  productGalleryPreviewObjectUrls = [];
+  const selectedFiles = [...($("#pGalleryFiles")?.files || [])];
+  const existingHtml = currentProductGalleryUrls.map((url, index) => `<div class="product-gallery-preview-item"><img src="${escapeHtml(url)}" alt="Foto galeri ${index + 1}"><button type="button" data-gallery-remove="${index}" aria-label="Hapus foto galeri ${index + 1}">×</button><small>Tersimpan</small></div>`).join("");
+  const selectedHtml = selectedFiles.map((file, index) => {
+    const url = URL.createObjectURL(file);
+    productGalleryPreviewObjectUrls.push(url);
+    return `<div class="product-gallery-preview-item"><img src="${escapeHtml(url)}" alt="Foto baru ${index + 1}"><small>Belum diunggah</small></div>`;
+  }).join("");
+  host.innerHTML = existingHtml + selectedHtml;
+  wrap.classList.toggle("hidden", !currentProductGalleryUrls.length && !selectedFiles.length);
+}
+
+function handleProductGallerySelection(event) {
+  const files = [...(event.target.files || [])];
+  if (currentProductGalleryUrls.length + files.length > 8) {
+    event.target.value = "";
+    msg("Maksimal 8 foto tambahan galeri untuk setiap produk.", "error");
+    renderProductGalleryPreview();
+    return;
+  }
+  const invalid = files.find(file => !["image/png", "image/jpeg", "image/webp"].includes(file.type) || file.size > 8 * 1024 * 1024);
+  if (invalid) {
+    event.target.value = "";
+    msg(invalid.size > 8 * 1024 * 1024 ? "Setiap foto galeri maksimal 8 MB." : "Format foto galeri harus PNG, JPG/JPEG, atau WEBP.", "error");
+  }
+  renderProductGalleryPreview();
+  productDraftTouched = true;
+  saveProductDraft();
 }
 
 async function uploadAsset(bucket, folder, file) {
@@ -1107,6 +1343,10 @@ async function saveProduct(e) {
     let imageUrl = currentProductImageUrl;
     const file = $("#pImageFile").files?.[0];
     if (file) imageUrl = await uploadAsset("product-images","products",file);
+    const galleryImages = [...currentProductGalleryUrls];
+    for (const galleryFile of [...($("#pGalleryFiles")?.files || [])]) {
+      galleryImages.push(await uploadAsset("product-images", "products/gallery", galleryFile));
+    }
 
     const payload = {
       code: editingProductId ? $("#pCode").value.trim() : generateProductCode(category),
@@ -1114,6 +1354,8 @@ async function saveProduct(e) {
       category,
       apparel_type: apparelType,
       description: $("#pDescription").value.trim() || null,
+      detail_description: $("#pDetailDescription").value.trim() || null,
+      gallery_images: galleryImages,
       price: parseMoneyInput($("#pPrice").value),
       stock: category === "APPAREL" ? null : ($("#pStock").value === "" ? null : Number($("#pStock").value)),
       available_sizes: category === "MERCHANDISE" ? [] : [...new Set(sizes)],
@@ -1685,6 +1927,42 @@ function closeProof() {
   if (el) el.classList.add("hidden");
 }
 
+function collectSettingsDraft() {
+  if (!$("#settingsForm")) return null;
+  return {
+    siteName: $("#sSiteName").value,
+    siteTitle: $("#sSiteTitle").value,
+    siteDescription: $("#sSiteDescription").value,
+    fullPaymentEnabled: $("#sFullPaymentEnabled").checked,
+    midtransEnabled: $("#sMidtransEnabled").checked,
+    bcaName: $("#sBcaName").value,
+    bcaNumber: $("#sBcaNumber").value,
+    primary: $("#sPrimary").value,
+    accent: $("#sAccent").value
+  };
+}
+
+function saveSettingsDraft() {
+  if (!settingsDraftTouched) return;
+  const draft = collectSettingsDraft();
+  if (draft) writeAdminDraft("settings", draft);
+}
+
+function restoreSettingsDraft() {
+  const draft = readAdminDraft("settings");
+  if (!draft) return;
+  $("#sSiteName").value = draft.siteName ?? settings.site_name ?? "";
+  $("#sSiteTitle").value = draft.siteTitle ?? settings.site_title ?? "";
+  $("#sSiteDescription").value = draft.siteDescription ?? settings.site_description ?? "";
+  $("#sFullPaymentEnabled").checked = draft.fullPaymentEnabled ?? (settings.full_payment_enabled !== false);
+  $("#sMidtransEnabled").checked = draft.midtransEnabled ?? (settings.midtrans_enabled === true);
+  $("#sBcaName").value = draft.bcaName ?? settings.bca_account_name ?? "";
+  $("#sBcaNumber").value = draft.bcaNumber ?? settings.bca_account_number ?? "";
+  $("#sPrimary").value = draft.primary ?? settings.primary_color ?? "#111111";
+  $("#sAccent").value = draft.accent ?? settings.accent_color ?? "#777777";
+  settingsDraftTouched = true;
+}
+
 function renderSettingsPage() {
   $("#pageContent").innerHTML = `
     <section class="page-title-row">
@@ -1735,6 +2013,7 @@ function renderSettingsPage() {
         </div>
       </section>
 
+      <p class="muted small">Isian teks tersimpan otomatis sebagai draft di browser. File gambar yang belum diunggah perlu dipilih ulang jika meninggalkan halaman.</p>
       <div class="settings-actions"><button class="btn primary" type="submit">Simpan Semua Pengaturan</button></div>
     </form>`;
 
@@ -1749,6 +2028,7 @@ function renderSettingsPage() {
   $("#sAccent").value = settings.accent_color || "#777777";
   renderSettingsPreview();
   renderHeroSlidesEditor();
+  restoreSettingsDraft();
   $("#settingsForm").onsubmit = saveSettings;
 }
 
@@ -1762,32 +2042,51 @@ let activePageSlug = null;
 let pageEditorBlocks = [];
 let draggedBlockIndex = null;
 
+function saveWebsitePageDraft() {
+  if (!websitePageDraftTouched || !activePageSlug || !$("#websitePageTitle")) return;
+  writeAdminDraft("websitePage", {
+    title: $("#websitePageTitle").value,
+    active: $("#websitePageActive").checked,
+    blocks: pageEditorBlocks.map(block => ({ ...block }))
+  }, activePageSlug);
+}
+
+function markWebsitePageDraftDirty() {
+  websitePageDraftTouched = true;
+  saveWebsitePageDraft();
+}
+
 function renderWebsitePagesPage() {
-  const selected = contentPages.find(item => item.slug === activePageSlug) || contentPages[0];
+  const savedSelection = readAdminDraft("websitePageSelection");
+  const desiredSlug = activePageSlug || savedSelection?.slug;
+  const selected = contentPages.find(item => item.slug === desiredSlug) || contentPages[0];
   if (!selected) {
     $("#pageContent").innerHTML = `<div class="empty-state">Belum ada halaman informasi.</div>`;
     return;
   }
   activePageSlug = selected.slug;
-  pageEditorBlocks = pageBlocks(selected).map(block => ({ id: block.id || crypto.randomUUID(), ...block }));
+  const savedDraft = readAdminDraft("websitePage", selected.slug);
+  websitePageDraftTouched = Boolean(savedDraft);
+  pageEditorBlocks = (savedDraft?.blocks || pageBlocks(selected)).map(block => ({ id: block.id || crypto.randomUUID(), ...block }));
   $("#pageContent").innerHTML = `
     <section class="page-title-row"><div><div class="kicker">KONTEN WEBSITE</div><h1>Halaman Website</h1><p class="muted">Susun teks, foto dokumentasi, banner, dan galeri untuk halaman customer.</p></div></section>
     <section class="panel-card page-builder-shell">
       <div class="page-builder-toolbar">
         <label class="page-builder-select">Pilih Halaman<select id="websitePageSelect">${contentPages.map(item => `<option value="${escapeHtml(item.slug)}" ${item.slug===selected.slug?'selected':''}>${escapeHtml(item.title)}</option>`).join("")}</select></label>
-        <label class="page-builder-title">Judul Halaman<input id="websitePageTitle" maxlength="100" value="${escapeHtml(selected.title)}"></label>
-        <label class="page-builder-active"><input id="websitePageActive" type="checkbox" ${selected.active!==false?'checked':''}> Tampilkan di website</label>
+        <label class="page-builder-title">Judul Halaman<input id="websitePageTitle" maxlength="100" value="${escapeHtml(savedDraft?.title ?? selected.title)}"></label>
+        <label class="page-builder-active"><input id="websitePageActive" type="checkbox" ${(savedDraft ? savedDraft.active !== false : selected.active !== false) ? 'checked' : ''}> Tampilkan di website</label>
       </div>
       <div class="page-builder-intro"><strong>Susun isi halaman</strong><span>Tambahkan bagian, lalu atur urutannya dengan tombol panah atau tarik kartu.</span></div>
       <div id="pageBuilderBlocks" class="page-builder-blocks"></div>
       <div class="page-builder-add"><select id="newPageBlockType"><option value="text">Teks</option><option value="image">Gambar</option><option value="image_text">Gambar + Teks</option><option value="gallery">Galeri Foto</option><option value="banner">Banner Lebar</option><option value="video">Video YouTube</option></select><button class="btn ghost" id="addPageBlock" type="button">＋ Tambah Bagian</button></div>
       <div class="page-builder-footer"><span class="muted small">Perubahan baru tampil setelah disimpan.</span><button class="btn primary" id="saveWebsitePage" type="button">Simpan Halaman</button></div>
     </section>`;
-  $("#websitePageSelect").onchange = () => { activePageSlug = $("#websitePageSelect").value; renderWebsitePagesPage(); };
+  $("#websitePageSelect").onchange = () => { saveWebsitePageDraft(); activePageSlug = $("#websitePageSelect").value; writeAdminDraft("websitePageSelection", { slug: activePageSlug }); renderWebsitePagesPage(); };
   $("#addPageBlock").onclick = () => {
     const type = $("#newPageBlockType").value;
     const defaults = { text:{heading:"",text:""}, image:{url:"",alt:"",caption:"",position:"center"}, image_text:{url:"",alt:"",heading:"",text:"",position:"left"}, gallery:{images:[],columns:3}, banner:{url:"",alt:"",caption:""}, video:{url:"",caption:""} };
     pageEditorBlocks.push({id:crypto.randomUUID(),type,...defaults[type]});
+    markWebsitePageDraftDirty();
     renderPageBuilderBlocks();
   };
   $("#saveWebsitePage").onclick = saveWebsitePage;
@@ -1803,16 +2102,20 @@ function renderPageBuilderBlocks() {
       <div class="page-builder-block-head"><span class="drag-handle" title="Tarik untuk memindahkan">⠿</span><strong>Bagian ${index+1} · ${titles[block.type]||'Konten'}</strong><div class="page-builder-block-actions"><button type="button" class="btn tiny ghost" data-move-block="up" data-index="${index}" ${index===0?'disabled':''}>↑</button><button type="button" class="btn tiny ghost" data-move-block="down" data-index="${index}" ${index===pageEditorBlocks.length-1?'disabled':''}>↓</button><button type="button" class="btn tiny danger" data-remove-block="${index}">Hapus</button></div></div>
       ${renderPageBlockFields(block,index)}
     </article>`).join("") || `<div class="empty-state">Belum ada bagian. Tambahkan teks, gambar, atau galeri.</div>`;
-  host.querySelectorAll('[data-remove-block]').forEach(btn=>btn.onclick=()=>{pageEditorBlocks.splice(Number(btn.dataset.removeBlock),1);renderPageBuilderBlocks();});
-  host.querySelectorAll('[data-move-block]').forEach(btn=>btn.onclick=()=>{const i=Number(btn.dataset.index),j=btn.dataset.moveBlock==='up'?i-1:i+1;if(j<0||j>=pageEditorBlocks.length)return;[pageEditorBlocks[i],pageEditorBlocks[j]]=[pageEditorBlocks[j],pageEditorBlocks[i]];renderPageBuilderBlocks();});
-  host.querySelectorAll('[data-block-field]').forEach(field=>field.addEventListener('input',()=>{const b=pageEditorBlocks[Number(field.dataset.index)];b[field.dataset.blockField]=field.type==='number'?Number(field.value):field.value;}));
-  host.querySelectorAll('[data-block-file]').forEach(field=>field.addEventListener('change',async()=>{const files=[...(field.files||[])];if(!files.length)return;const i=Number(field.dataset.index),b=pageEditorBlocks[i];try{field.disabled=true;if(field.dataset.blockFile==='gallery'){for(const file of files){const url=await uploadAsset('site-media','page-content',file);b.images=[...(b.images||[]),url];}}else{b.url=await uploadAsset('site-media','page-content',files[0]);}renderPageBuilderBlocks();msg('Gambar berhasil diunggah.','success');}catch(error){msg('Gagal upload gambar: '+error.message,'error');field.disabled=false;}}));
-  host.querySelectorAll('[data-gallery-remove]').forEach(btn=>btn.onclick=()=>{const [i,j]=btn.dataset.galleryRemove.split(':').map(Number);pageEditorBlocks[i].images.splice(j,1);renderPageBuilderBlocks();});
+  host.querySelectorAll('[data-remove-block]').forEach(btn=>btn.onclick=()=>{pageEditorBlocks.splice(Number(btn.dataset.removeBlock),1);markWebsitePageDraftDirty();renderPageBuilderBlocks();});
+  host.querySelectorAll('[data-move-block]').forEach(btn=>btn.onclick=()=>{const i=Number(btn.dataset.index),j=btn.dataset.moveBlock==='up'?i-1:i+1;if(j<0||j>=pageEditorBlocks.length)return;[pageEditorBlocks[i],pageEditorBlocks[j]]=[pageEditorBlocks[j],pageEditorBlocks[i]];markWebsitePageDraftDirty();renderPageBuilderBlocks();});
+  host.querySelectorAll('[data-block-field]').forEach(field=>{
+    const update=()=>{const b=pageEditorBlocks[Number(field.dataset.index)];b[field.dataset.blockField]=field.type==='number'?Number(field.value):field.value;markWebsitePageDraftDirty();};
+    field.addEventListener('input', update);
+    field.addEventListener('change', update);
+  });
+  host.querySelectorAll('[data-block-file]').forEach(field=>field.addEventListener('change',async()=>{const files=[...(field.files||[])];if(!files.length)return;const i=Number(field.dataset.index),b=pageEditorBlocks[i];try{field.disabled=true;if(field.dataset.blockFile==='gallery'){for(const file of files){const url=await uploadAsset('site-media','page-content',file);b.images=[...(b.images||[]),url];}}else{b.url=await uploadAsset('site-media','page-content',files[0]);}markWebsitePageDraftDirty();renderPageBuilderBlocks();msg('Gambar berhasil diunggah.','success');}catch(error){msg('Gagal upload gambar: '+error.message,'error');field.disabled=false;}}));
+  host.querySelectorAll('[data-gallery-remove]').forEach(btn=>btn.onclick=()=>{const [i,j]=btn.dataset.galleryRemove.split(':').map(Number);pageEditorBlocks[i].images.splice(j,1);markWebsitePageDraftDirty();renderPageBuilderBlocks();});
   host.querySelectorAll('.page-builder-block').forEach(card=>{
     card.addEventListener('dragstart',e=>{draggedBlockIndex=Number(card.dataset.blockIndex);e.dataTransfer.effectAllowed='move';});
     card.addEventListener('dragover',e=>{e.preventDefault();card.classList.add('drag-over');});
     card.addEventListener('dragleave',()=>card.classList.remove('drag-over'));
-    card.addEventListener('drop',e=>{e.preventDefault();card.classList.remove('drag-over');const to=Number(card.dataset.blockIndex);if(draggedBlockIndex===null||draggedBlockIndex===to)return;const [moved]=pageEditorBlocks.splice(draggedBlockIndex,1);pageEditorBlocks.splice(to,0,moved);draggedBlockIndex=null;renderPageBuilderBlocks();});
+    card.addEventListener('drop',e=>{e.preventDefault();card.classList.remove('drag-over');const to=Number(card.dataset.blockIndex);if(draggedBlockIndex===null||draggedBlockIndex===to)return;const [moved]=pageEditorBlocks.splice(draggedBlockIndex,1);pageEditorBlocks.splice(to,0,moved);draggedBlockIndex=null;markWebsitePageDraftDirty();renderPageBuilderBlocks();});
   });
 }
 
@@ -1839,6 +2142,8 @@ async function saveWebsitePage() {
     const payload={title,content_blocks:blocks,content:'',active:$('#websitePageActive').checked,updated_at:new Date().toISOString()};
     const {error}=await supabase.from('site_pages').update(payload).eq('slug',activePageSlug);if(error)throw error;
     contentPages=contentPages.map(item=>item.slug===activePageSlug?{...item,...payload}:item);
+    clearAdminDraft("websitePage", activePageSlug);
+    websitePageDraftTouched = false;
     msg('Halaman berhasil disimpan.','success');
   } catch(error){msg('Gagal menyimpan halaman: '+error.message,'error');}
   finally{button.disabled=false;}
@@ -1889,6 +2194,8 @@ async function saveSettings(e) {
     const {error} = await supabase.from("site_settings").upsert(payload,{onConflict:"id"});
     if (error) throw error;
     settings = {...settings,...payload};
+    clearAdminDraft("settings");
+    settingsDraftTouched = false;
     renderSettingsPage();
     msg("Pengaturan berhasil disimpan.","success");
   } catch (error) {
@@ -2117,7 +2424,8 @@ async function renderPage() {
 
 async function boot() {
   const session = await getSession();
-  if (!session) return loginView();
+  if (!session) { adminDraftUserId = null; return loginView(); }
+  adminDraftUserId = session.user.id;
   shell(session);
   try {
     await renderPage();
@@ -2126,6 +2434,29 @@ async function boot() {
     if(target) target.innerHTML=`<div class="admin-message error">${escapeHtml(error.message)}</div>`;
   }
 }
+
+function persistDraftForAdminEvent(event) {
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  if (target.closest("#productForm")) {
+    productDraftTouched = true;
+    saveProductDraft();
+  }
+  if (target.closest("#settingsForm")) {
+    settingsDraftTouched = true;
+    saveSettingsDraft();
+  }
+  if (target.matches("#websitePageTitle, #websitePageActive")) markWebsitePageDraftDirty();
+}
+
+document.addEventListener("input", persistDraftForAdminEvent);
+document.addEventListener("change", persistDraftForAdminEvent);
+window.addEventListener("pagehide", () => {
+  saveProductDraft();
+  saveSettingsDraft();
+  saveWebsitePageDraft();
+  saveHeroSlidesDraft();
+});
 
 supabase.auth.onAuthStateChange(() => {
   if (bootBusy) return;
